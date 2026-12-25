@@ -1,0 +1,8 @@
+[submodule "external/rl-tools"]
+	path = external/rl-tools
+	url = https://github.com/rl-tools/rl-tools.git
+	branch = dev
+[submodule "external/docs"]
+	path = external/docs
+	url = https://github.com/jonas-eschmann/drone-racing-docs
+	branch = main

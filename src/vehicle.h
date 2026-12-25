@@ -4,7 +4,7 @@
 
 namespace rl_tools::racing{
     // NewBeeDrone Hummingbird V4: 65 mm Cockroach frame, 0702 30000KV, 31 mm tri-blades, 19.4 g dry (measured by two reviewers) plus a 1S 300 mAh pack.
-    // Thrust, inertia, drag, lags and rate-loop gains are NOT published: these start values come from the similar Air65 in docs/ and are what identification flights must replace.
+    // Thrust, inertia, drag, lags and rate-loop gains are NOT published: these start values come from the similar Air65 in external/docs and are what identification flights must replace.
     template <typename T>
     struct Hummingbird{
         static constexpr T MASS = 0.0272;

@@ -25,7 +25,7 @@ The video link carries no IMU data, so the filter predicts with the commands tha
 
 ## Train
 
-RLtools is pinned as a submodule: `git submodule update --init` fetches it. To build against a checkout under development, configure with `-DRL_TOOLS_ROOT=/vm/git/rl-tools`. The Python scripts need numpy, scipy and Pillow, and `visualize_flight.py` also ffmpeg.
+RLtools is pinned as a submodule: `git submodule update --init external/rl-tools` fetches it. `external/docs` holds the reference notes and is not needed to build. To build against a checkout under development, configure with `-DRL_TOOLS_ROOT=/vm/git/rl-tools`. The Python scripts need numpy, scipy and Pillow, and `visualize_flight.py` also ffmpeg.
 
 ```bash
 CUDACXX=/usr/local/cuda/bin/nvcc cmake -S . -B /vm/data/drone-racing/build -DCMAKE_BUILD_TYPE=Release
@@ -118,4 +118,4 @@ What limits speed on the real aircraft is how well the constants of bring-up ste
 
 The stop after the last lap is the least reliable part: about one simulated flight in ten touches something or loses its position there. A slow rate loop is the most dangerous modelling error: at 60 % of the assumed gain most simulated flights crash.
 
-When no gate is in view the filter is blind. `docs/` closes that gap by also matching the video against a scan of the room; here the policy is only trained to keep gates in view and the pilot aborts after 0.6 s.
+When no gate is in view the filter is blind. `external/docs` closes that gap by also matching the video against a scan of the room; here the policy is only trained to keep gates in view and the pilot aborts after 0.6 s.

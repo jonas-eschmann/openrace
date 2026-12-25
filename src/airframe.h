@@ -10,7 +10,7 @@ namespace airframe{
     constexpr int FRAME_WIDTH = 720, FRAME_HEIGHT = 484;
     // equidistant fisheye, ASSUMED from the 120 degree specification: pixel = center + focal*angle*(1 + distortion*angle^2)
     constexpr T CENTER_X = 360, CENTER_Y = 242, FOCAL_X = 344, FOCAL_Y = 308, DISTORTION = 0;
-    constexpr T VIDEO_DELAY = 0.027;   // s from the middle of the exposure to the complete field in memory, ASSUMED from the 27 ms in docs/
+    constexpr T VIDEO_DELAY = 0.027;   // s from the middle of the exposure to the complete field in memory, ASSUMED from the 27 ms in external/docs
     constexpr int CRSF_BAUD = 921600;  // of the USB transmitter module
     // CRSF channel numbers, AETR
     constexpr int ROLL = 0, PITCH = 1, THROTTLE = 2, YAW = 3, ARM = 4;
