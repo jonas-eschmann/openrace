@@ -1,0 +1,217 @@
+#include "detector_includes.h"
+#include "inference.h"
+#include "checkpoint.h"
+#include "layout_file.h"
+#include "lens.h"
+#include "pilot.h"
+#include "radio.h"
+#include "recorder.h"
+#include "serial.h"
+#include <chrono>
+#include <csignal>
+#include <iomanip>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <sstream>
+#include <thread>
+
+// kp_live --scan --frames | fly policy.tar detector.tar layout.txt /dev/ttyUSB0 laps log-directory [keyboard]
+namespace rlt = rl_tools;
+namespace racing = rlt::racing;
+namespace detector = rlt::racing::detector;
+using DEVICE = rlt::devices::DEVICE_FACTORY<>;
+using DEVICE_GPU = rlt::devices::DEVICE_FACTORY_CUDA<>;
+using namespace config;
+using Clock = std::chrono::steady_clock;
+
+volatile std::sig_atomic_t interrupted = 0;
+
+struct Receiver{
+    static constexpr size_t SIZE = airframe::FRAME_WIDTH*airframe::FRAME_HEIGHT*4;
+    std::mutex mutex;
+    std::vector<unsigned char> latest = std::vector<unsigned char>(SIZE);
+    Clock::time_point arrival;
+    long frames = 0;
+    bool ended = false;
+    void run(){
+        std::vector<unsigned char> frame(SIZE);
+        while(true){
+            for(size_t n = 0; n < SIZE;){
+                const ssize_t got = ::read(STDIN_FILENO, frame.data() + n, SIZE - n);
+                if(got <= 0){
+                    std::lock_guard<std::mutex> lock(mutex);
+                    ended = true;
+                    return;
+                }
+                n += got;
+            }
+            std::lock_guard<std::mutex> lock(mutex);
+            arrival = Clock::now();
+            std::swap(frame, latest);
+            frames++;
+        }
+    }
+};
+double seconds(Clock::duration d){
+    return std::chrono::duration<double>(d).count();
+}
+int main(int argc, char** argv){
+    using namespace rl_tools;
+    if(argc != 7 && argc != 8){
+        std::cerr << "Usage: kp_live --scan --frames | " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [keyboard]\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until a key is pressed\n";
+        return 2;
+    }
+    const std::string radio_path = argv[4], log_path = argv[6];
+    const int laps = std::stoi(argv[5]);
+    std::filesystem::create_directories(log_path);
+    DEVICE device;
+    DEVICE_GPU device_gpu;
+    init(device);
+    init(device_gpu);
+    typename DEVICE::SPEC::RANDOM::ENGINE<> rng;
+    init(device, rng, 0);
+    auto inference = std::make_unique<detector::Inference<DEVICE_GPU>>();
+    detector::malloc(device, device_gpu, *inference, argv[2]);
+    auto p = std::make_unique<pilot::Pilot>();
+    malloc(device, *p);
+    load_actor(device, p->policy, argv[1]);
+    racing::Layout<T, COURSE::GATES> layout;
+    racing::load_layout(device, layout, argv[3]);
+    init(device, *p, layout, laps);
+    const lens::Rectifier rectify;
+    std::vector<unsigned char> frame(Receiver::SIZE), image(CAMERA::WIDTH*CAMERA::HEIGHT*3);
+    detector::Detections pending, none;
+    detector::detect(device, device_gpu, *inference, image.data(), pending); // the first call compiles and allocates
+
+    const bool transmit = radio_path != "-";
+    const int port = transmit ? open_raw(radio_path, airframe::CRSF_BAUD) : -1;
+    const int keyboard = open_raw(argc == 8 ? argv[7] : "/dev/tty", 0);
+    std::signal(SIGINT, [](int){ interrupted = 1; });
+    std::signal(SIGTERM, [](int){ interrupted = 1; });
+    enum{ FLIGHT, UPDATES, MARKS, VIDEO };
+    Recorder recorder({log_path + "/flight.csv", log_path + "/updates.csv", log_path + "/marks.csv", log_path + "/onboard.rgb"});
+    recorder.write(FLIGHT, "t,phase,x,y,z,qw,qx,qy,qz,vx,vy,vz,uncertainty,thrust_scale,marks_used,passed,throttle,roll_rate,pitch_rate,yaw_rate,video_age,late\n");
+    recorder.write(UPDATES, "t,frame,prior_x,prior_y,prior_z,prior_qw,prior_qx,prior_qy,prior_qz,x,y,z,qw,qx,qy,qz,xx,yx,yy,zx,zy,zz\n"); // pose at the exposure of the frame before and after its marks were used, position covariance after
+    recorder.write(MARKS, "t,u,v,class,std,mark\n");
+    static Receiver receiver; // outlives main while its thread blocks in read
+    std::thread([]{ receiver.run(); }).detach();
+
+    constexpr auto TICK = std::chrono::milliseconds(10);
+    static_assert(ENVIRONMENT_SPEC::DT == (T)0.01);
+    constexpr double LATENCY = ENVIRONMENT_SPEC::LATENCY_TICKS*0.01;
+    const auto start = Clock::now();
+    auto next = start;
+    long seen = 0, late_ticks = 0, ticks = 0, recorded = 0, frame_recorded = -1; // index in onboard.rgb of the frame `pending` came from, -1 if it was dropped
+    double worst_detection = 0;
+    bool fresh = false, go = false, kill = false;
+    Clock::time_point exposure = start;
+    T command[4] = {0, 0, 0, 0};
+    std::cout << "SPACE takes off once the position is known, any other key cuts the motors" << std::endl;
+    while(true){
+        next += TICK;
+        std::this_thread::sleep_until(next);
+        const auto begin_of_tick = Clock::now();
+        bool got = false, ended;
+        {
+            std::lock_guard<std::mutex> lock(receiver.mutex);
+            ended = receiver.ended;
+            if(receiver.frames != seen){
+                got = true;
+                seen = receiver.frames;
+                exposure = receiver.arrival - std::chrono::microseconds((int)(airframe::VIDEO_DELAY*1e6));
+                std::swap(frame, receiver.latest);
+            }
+        }
+        if(got){
+            const auto begin = Clock::now();
+            rectify(frame.data(), image.data());
+            detector::detect(device, device_gpu, *inference, image.data(), pending);
+            worst_detection = std::max(worst_detection, seconds(Clock::now() - begin));
+            fresh = true;
+            frame_recorded = recorder.write(VIDEO, std::string(image.begin(), image.end()), true) ? recorded++ : -1;
+        }
+        char key;
+        while(::read(keyboard, &key, 1) == 1){
+            if(key == ' ' && !go){
+                go = true;
+            }
+            else{
+                kill = true;
+            }
+        }
+        // The estimator is told that every frame is exactly LATENCY old, so a frame waits for the tick closest to that age
+        const auto now = Clock::now();
+        const double age = seconds(now - exposure);
+        const bool use = fresh && age >= LATENCY - 0.005;
+        fresh = fresh && !use;
+        const bool armed = step(device, *p, pending.marks, use ? pending.n : -1, go && transmit, command, rng) && !kill && !interrupted && !ended;
+        if(transmit){
+            int channels[radio::CHANNELS];
+            uint8_t packet[radio::FRAME_SIZE], telemetry[256];
+            radio::command_to_channels(command, armed, channels);
+            if(!armed){
+                channels[airframe::THROTTLE] = radio::CRSF_MIN;
+            }
+            radio::encode(channels, packet);
+            if(::write(port, packet, sizeof(packet)) != sizeof(packet)){
+                std::cerr << "radio did not accept a packet\n";
+            }
+            while(::read(port, telemetry, sizeof(telemetry)) > 0){
+            }
+        }
+        const double t = seconds(now.time_since_epoch()); // the monotonic clock, shared with simulate_link
+        const bool late = begin_of_tick > next + TICK/2;
+        late_ticks += late;
+        ticks++;
+        const auto& m = p->tracker.estimate;
+        const T uncertainty = racing::uncertainty(device, p->tracker.estimator);
+        std::ostringstream flight, updates, marks;
+        for(auto* line: {&flight, &updates, &marks}){
+            *line << std::setprecision(10);
+        }
+        flight << t << "," << pilot::NAMES[(int)p->phase];
+        for(T v: {m.position[0], m.position[1], m.position[2], m.orientation[0], m.orientation[1], m.orientation[2], m.orientation[3], m.velocity[0], m.velocity[1], m.velocity[2], uncertainty, m.thrust_scale}){
+            flight << "," << v;
+        }
+        flight << "," << p->tracker.marks_used << "," << p->passed << "," << command[0] << "," << command[1] << "," << command[2] << "," << command[3] << "," << age << "," << late << "\n";
+        recorder.write(FLIGHT, flight.str());
+        if(use){
+            auto& e = p->tracker.estimator;
+            updates << t << "," << frame_recorded;
+            for(const auto* motion: {&p->trace.prior, &e.mean}){
+                for(T v: {motion->position[0], motion->position[1], motion->position[2], motion->orientation[0], motion->orientation[1], motion->orientation[2], motion->orientation[3]}){
+                    updates << "," << v;
+                }
+            }
+            for(int i = 0; i < 6; i++){
+                updates << "," << e.covariance[i];
+            }
+            updates << "\n";
+            for(int i = 0; i < pending.n; i++){
+                marks << t << "," << pending.marks[i].pixel[0] << "," << pending.marks[i].pixel[1] << "," << pending.marks[i].mark_class << "," << pending.marks[i].std << "," << p->trace.marks[i] << "\n";
+            }
+            recorder.write(UPDATES, updates.str());
+            recorder.write(MARKS, marks.str());
+        }
+        if(ticks % 50 == 0){
+            std::printf("\r%6.1f s %-6s position %5.2f %5.2f %5.2f uncertainty %.3f m, %2d marks, %ld frames, lap %d  ", seconds(now - start), pilot::NAMES[(int)p->phase], m.position[0], m.position[1], m.position[2], uncertainty, pending.n, seen, p->passed/COURSE::PASSAGES);
+            std::fflush(stdout);
+        }
+        if(kill || interrupted || ended || p->phase == pilot::Phase::OFF){
+            break;
+        }
+    }
+    if(transmit){
+        const T still[4] = {0, 0, 0, 0};
+        int channels[radio::CHANNELS];
+        uint8_t packet[radio::FRAME_SIZE];
+        radio::command_to_channels(still, false, channels);
+        radio::encode(channels, packet);
+        for(int i = 0; i < 100; i++){ // a lost packet must not leave the motors running
+            (void)!::write(port, packet, sizeof(packet));
+            std::this_thread::sleep_for(TICK);
+        }
+    }
+    std::printf("\nended in phase %s after %d laps; %ld of %ld ticks late, slowest detection %.1f ms, %ld video frames not recorded\n", pilot::NAMES[(int)p->phase], p->passed/COURSE::PASSAGES, late_ticks, ticks, 1e3*worst_detection, recorder.dropped);
+}

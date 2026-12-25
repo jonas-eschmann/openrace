@@ -1,0 +1,121 @@
+# Autonomous whoop racing: NewBeeDrone Hummingbird V4 around four pop-up gates
+
+Analog video in, stick commands out, both on the ground station. Nothing on the aircraft changes except the Betaflight settings below.
+
+```
+T4U v3 + kepyur --raw frames--> lens correction -> CNN: 32 marks on the gates -> Kalman filter -> MLP policy -> CRSF over USB -> ELRS -> Betaflight (acro)
+                                                                                 ^                    |
+                                                                                 +--- sent commands --+
+```
+
+The video link carries no IMU data, so the filter predicts with the commands that were sent and corrects with the marks. It runs 40 ms in the past, where the newest frame was exposed, and replays the commands since then. The policy never sees an image. A model-based controller takes off, hovers and lands; the policy only races.
+
+| Part | File |
+|---|---|
+| Course, route, flyable volume | `src/course.h` |
+| Aircraft constants and their randomisation | `src/vehicle.h` |
+| Reward, speed limit, disturbances, detector error model | `src/environment.h` |
+| Mark association and filter | `src/estimator.h` |
+| Detector and its rendered training data | `src/detector*.h`, `src/scene.h`, `src/rooms.h`, `src/train_detector.cu` |
+| Policy training (PPO) | `src/training_config.h`, `src/train_policy.cu` |
+| Take-off, race, landing, abort rules | `src/pilot.h` |
+| Everything to be measured on the real link | `src/airframe.h` |
+| Flight program | `src/fly.cu` |
+| Video of what the estimator saw and believed | `visualize_flight.py` |
+
+## Train
+
+RLtools is pinned as a submodule: `git submodule update --init` fetches it. To build against a checkout under development, configure with `-DRL_TOOLS_ROOT=/vm/git/rl-tools`. The Python scripts need numpy, scipy and Pillow, and `visualize_flight.py` also ffmpeg.
+
+```bash
+CUDACXX=/usr/local/cuda/bin/nvcc cmake -S . -B /vm/data/drone-racing/build -DCMAKE_BUILD_TYPE=Release
+make -C /vm/data/drone-racing/build -j5 train_detector train_policy fly simulate_link test_simulator test_flight evaluate_rendered evaluate_photos
+export CONTA_SEARCH_PATH=/data/conta-shards/procthor
+./train.sh /vm/data/drone-racing/build /vm/data/drone-racing/final/1 1
+```
+
+This takes 9 minutes on one RTX 5060 Ti. The detector only depends on the look of the gates and the camera; the policy only on course, aircraft and error model. A change of one does not require retraining the other.
+
+## Check without hardware
+
+```bash
+B=/vm/data/drone-racing; F=$B/final/1
+$B/build/test_simulator
+$B/build/test_flight $F/policy.tar 160                                  # take-off, 5 laps, landing against simulated detections
+$B/build/evaluate_rendered $F/policy.tar $F/detector.tar $B/rendered 1  # 64 aircraft with rendered video in unseen rooms
+$B/build/evaluate_photos $F/detector.tar $B/photos                      # the photos of the real course
+python3 tests/loopback.py $B/build $F/policy.tar $F/detector.tar $B/loopback/demo 171 1   # the real `fly` in real time against simulated video and radio
+```
+
+`fly` logs every filter update (`updates.csv`) and which mark each detection was used as (`marks.csv`). `visualize_flight.py` turns a log into a video with the marks, their tracks, the gates drawn at the estimated pose and a map. Real flights have no `--truth`; the error plots then show the filter's own uncertainty.
+
+```bash
+L=$B/loopback/demo
+python visualize_flight.py $L $L/radio-layout.txt $L/estimator.mp4 --truth $L/radio-truth.csv   # also --from, --to, --speed 0.25
+```
+
+## Bring-up
+
+Do these in order, each before the first powered flight that depends on it. The values in the code marked ASSUMED are placeholders until then.
+
+1. **Betaflight.** Acro mode, arm switch on AUX1, and rates that match `src/airframe.h`:
+   ```
+   set rates_type = ACTUAL
+   set roll_rc_rate = 20
+   set pitch_rc_rate = 20
+   set yaw_rc_rate = 20
+   set roll_srate = 100
+   set pitch_srate = 100
+   set yaw_srate = 100
+   set roll_expo = 54
+   set pitch_expo = 54
+   set yaw_expo = 54
+   set thr_mid = 50
+   set thr_expo = 0
+   set deadband = 0
+   set yaw_deadband = 0
+   save
+   ```
+   Props off: check in the Receiver tab that `fly` moves the channels in the right direction (roll right, nose down and yaw right are above 1500) and that stopping `fly` disarms.
+2. **Radio.** Set `CRSF_BAUD` and the channel order in `src/airframe.h` for the transmitter module. Set the receiver's failsafe to drop.
+3. **Survey.** Clear the floor within 1.2 m in x and 0.9 m in y of the box, including the bag and the cartons visible in the photos. Photograph the assembled box and run `survey/photo_survey.py`, then write one line per gate to `survey/layout.txt`. A box within 3 cm and 4 degrees of the present one needs no retraining. The scale assumes gates 58 cm wide: measure one.
+4. **Camera.** Set the camera to about 25 degrees. Stand the aircraft on at least five measured spots around the box and record about 10 s on each:
+   ```bash
+   kp_live --scan --frames | $B/build/fly $F/policy.tar $F/detector.tar survey/layout.txt - 0 $B/calibration/1
+   python survey/calibrate_camera.py survey/layout.txt placements.txt
+   ```
+   `-` means that nothing is transmitted. Copy the results to `src/airframe.h` and `src/camera.h`. Retrain both networks if the tilt is more than 2 degrees from 25.
+5. **Video delay.** Film an LED that is switched together with a timestamped USB event and set `VIDEO_DELAY`.
+6. **Aircraft.** Fly by hand with Blackbox on, and replace mass, thrust curve, motor lag, drag and above all the rate-loop response (`rate_p`, `rate_d`) in `src/vehicle.h`; none of them is published. Then retrain the policy.
+7. **Hover.** Run `fly` with `laps` = 0: it takes off from the floor at (-0.95, 0), facing the box, and hovers until a key is pressed. Compare `flight.csv` with a tape measure.
+8. **Race.** One lap, then more. SPACE starts, **any other key cuts the motors**. They are also cut when the position is uncertain by more than 0.3 m, no gate has been recognised for 0.6 s, the aircraft leaves the flyable volume or the video ends.
+
+After the first flights, replace the detector error model in `src/environment.h` (misses, outliers, dropouts per second and their length) by what `marks.csv` and `flight.csv` show.
+
+## Going faster
+
+Change three constants in `src/environment.h` and retrain the policy from scratch; nothing else in the chain changes. Continuing from an existing policy (`train_policy output seed previous/policy.tar`) works but gave worse policies at the higher speed than starting over.
+
+| `SPEED_LIMIT`, `CRASH`, `SENSING_SEVERITY` | Mean speed | Median lap | Crashed within 20 s on rendered video |
+|---|---|---|---|
+| 2.2, 20, 2.4 (default) | 2.1 m/s | 3.8 s | 5 of 128 |
+| 4.0, 10, 1.6 | 3.2 m/s | 2.5 s | 13 of 64 |
+
+What limits speed on the real aircraft is how well the constants of bring-up step 6 are known.
+
+## Which use constrains which decision
+
+| Decision | Constrained by | Not constrained by |
+|---|---|---|
+| Marks + filter instead of an end-to-end network | Real flight (no IMU downlink, gaps in the video), survey changes without retraining | Training in simulation, which would also work with a pose network |
+| One filter implementation for GPU training, tests and flight | Policy training needs it inside the simulator so that the policy learns to keep gates in view | Photo evaluation, which only uses the update step |
+| 100 Hz loop with frames aged to exactly 40 ms | Real flight and loopback test (asynchronous video) | Batch evaluation, where frames already arrive on ticks |
+| Canonical 320x240 pinhole image | Real flight (lens is unknown until calibrated), photo evaluation (phone camera) | Rendered training, which could render the fisheye directly |
+| Layout read from a file, everything else compiled in | Real flight (the box moves whenever it is re-assembled) | Training, which randomises around the nominal layout |
+| Separate take-off and landing controller | Real flight, `test_flight`, loopback | Policy training, which starts from hover or mid-lap |
+
+## Known weaknesses
+
+The stop after the last lap is the least reliable part: about one simulated flight in ten touches something or loses its position there. A slow rate loop is the most dangerous modelling error: at 60 % of the assumed gain most simulated flights crash.
+
+When no gate is in view the filter is blind. `docs/` closes that gap by also matching the video against a scan of the room; here the policy is only trained to keep gates in view and the pilot aborts after 0.6 s.
