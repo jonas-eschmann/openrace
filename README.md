@@ -21,6 +21,7 @@ The video link carries no IMU data, so the filter predicts with the commands tha
 | Take-off, race, landing, abort rules | `src/pilot.h` |
 | Everything to be measured on the real link | `src/airframe.h` |
 | Flight program | `src/fly.cu` |
+| Video receiver and its bring-up tool | `src/video.*`, `src/receive_video.cpp` |
 | Video of what the estimator saw and believed | `visualize_flight.py` |
 
 ## Train
@@ -52,6 +53,23 @@ python3 tests/loopback.py $B/build $F/policy.tar $F/detector.tar $B/loopback/dem
 ```bash
 L=$B/loopback/demo
 python visualize_flight.py $L $L/radio-layout.txt $L/estimator.mp4 --truth $L/radio-truth.csv   # also --from, --to, --speed 0.25
+```
+
+## Video through an MT7921AU WiFi adapter
+
+`receive_video` replaces the T4U v3 and `kp_live`: BirriaSDR (`external/BirriaSDR`) turns the adapter into a radio receiver, the decoder of kepyur (`external/kepyur`, GPL-2.0) makes pictures of its samples. **Tested only on generated signals so far.** The adapter must never have been claimed by the kernel driver since it was plugged in, because the driver's firmware stays loaded:
+
+```bash
+echo "blacklist mt7921u" | sudo tee /etc/modprobe.d/blacklist-mt7921u.conf
+sudo cp external/BirriaSDR/tools/99-birriasdr.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules
+sudo modprobe -r mt7921u   # then unplug the adapter and plug it into a USB 3 port
+```
+
+```bash
+$B/build/test_video                                     # without the adapter
+$B/build/receive_video scan                             # carriers between 5645 and 5945 MHz
+$B/build/receive_video 5880 --gain 5 7                  # reception once per second; lower the gain if samples clip
+$B/build/receive_video 5880 --frames | ffplay -f rawvideo -pixel_format rgb0 -video_size 720x484 -framerate 60 -fflags nobuffer -i -
 ```
 
 ## Bring-up

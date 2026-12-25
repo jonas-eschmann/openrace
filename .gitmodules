@@ -6,3 +6,9 @@
 	path = external/docs
 	url = https://github.com/jonas-eschmann/drone-racing-docs
 	branch = main
+[submodule "external/BirriaSDR"]
+	path = external/BirriaSDR
+	url = https://github.com/luigifcruz/BirriaSDR.git
+[submodule "external/kepyur"]
+	path = external/kepyur
+	url = https://github.com/gilankpam/kepyur.git
