@@ -17,7 +17,7 @@ namespace analog{
     struct Picture{
         const uint8_t* rgbx;    // valid during the callback only
         int width, height;      // 720 x 484 NTSC, 720 x 576 PAL
-        double first, last;     // steady clock, s: when the samples of the first and the last line reached the host
+        double first, last;     // steady clock, s: when the samples of the first and the last line reached the host; 0 if unknown
     };
     struct Status{
         bool locked = false, colour = false;
@@ -25,6 +25,7 @@ namespace analog{
         double sync_snr = 0;    // sync depth over its noise
         double lines_locked = 0;// recent fraction
         double clipped = 0;     // fraction of samples at the limit since the last call
+        double blanked = 0;     // fraction of samples the adapter replaced by zeros since the last call
         double level = 0;       // rms, fraction of full scale, since the last call
         double backlog = 0;     // s the decoder is behind the adapter, worst since the last call
         long pictures = 0, withheld = 0, gaps = 0;

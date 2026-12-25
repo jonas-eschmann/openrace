@@ -57,7 +57,7 @@ python visualize_flight.py $L $L/radio-layout.txt $L/estimator.mp4 --truth $L/ra
 
 ## Video through an MT7921AU WiFi adapter
 
-`receive_video` replaces the T4U v3 and `kp_live`: BirriaSDR (`external/BirriaSDR`) turns the adapter into a radio receiver, the decoder of kepyur (`external/kepyur`, GPL-2.0) makes pictures of its samples. **Tested only on generated signals so far.** The adapter must never have been claimed by the kernel driver since it was plugged in, because the driver's firmware stays loaded:
+`receive_video` replaces the T4U v3 and `kp_live`: BirriaSDR (`external/BirriaSDR`) turns the adapter into a radio receiver, the decoder of kepyur (`external/kepyur`, GPL-2.0) makes pictures of its samples. Received the Hummingbird at 5800 MHz (F4) from close by with 60 pictures per second and no lost samples; not tested in flight, nor together with `fly`. The adapter must never have been claimed by the kernel driver since it was plugged in, because the driver's firmware stays loaded:
 
 ```bash
 echo "blacklist mt7921u" | sudo tee /etc/modprobe.d/blacklist-mt7921u.conf
@@ -68,8 +68,8 @@ sudo modprobe -r mt7921u   # then unplug the adapter and plug it into a USB 3 po
 ```bash
 $B/build/test_video                                     # without the adapter
 $B/build/receive_video scan                             # carriers between 5645 and 5945 MHz
-$B/build/receive_video 5880 --gain 5 7                  # reception once per second; lower the gain if samples clip
-$B/build/receive_video 5880 --frames | ffplay -f rawvideo -pixel_format rgb0 -video_size 720x484 -framerate 60 -fflags nobuffer -i -
+$B/build/receive_video 5800 --gain 5 7                  # reception once per second; lower the gain if samples clip. Use the frequency of the scan: 6 MHz off already ruins the picture
+$B/build/receive_video 5800 --frames | ffplay -f rawvideo -pixel_format rgb0 -video_size 720x484 -framerate 60 -fflags nobuffer -i -
 ```
 
 ## Bring-up

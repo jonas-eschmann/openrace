@@ -12,6 +12,8 @@
 #include <stdexcept>
 #include <thread>
 
+extern "C" int suppress_packet_detector(birriasdr_dev_t* dev); // packet_detector.c
+
 namespace analog{
     namespace{
         constexpr double RATE = 40e6;
@@ -68,8 +70,10 @@ namespace analog{
         std::atomic<bool> stopping{false};
         std::mutex mutex; // guards status and the sums below
         Status current;
-        double square = 0, clipped = 0, counted = 0;
+        double square = 0, clipped = 0, blanked = 0, counted = 0;
+        bool suppressed = false;
         bool gap = false;
+        int failure = 0;
         double previous = 0;                  // when the block before arrived
         double epoch = 0, since_epoch = 0;    // backlog: arrival times against the number of samples
 
@@ -93,8 +97,9 @@ namespace analog{
         void block(const int16_t* iq, uint32_t n){
             const double arrival = now(), duration = n/RATE;
             double sum = 0;
-            long limit = 0;
+            long limit = 0, zeros = 0;
             for(uint32_t i = 0; i < 2*n; i += 16){ // every eighth sample is enough for the level
+                zeros += iq[i] == 0 && iq[i + 1] == 0;
                 for(uint32_t j = i; j < i + 2; j++){
                     sum += (double)iq[j]*iq[j];
                     limit += std::abs(iq[j]) >= FULL_SCALE - 2;
@@ -121,6 +126,7 @@ namespace analog{
             std::lock_guard<std::mutex> lock(mutex);
             square += sum;
             clipped += limit;
+            blanked += zeros;
             counted += n/8;
             current.samples += n;
             current.backlog = std::max(current.backlog, backlog);
@@ -136,11 +142,20 @@ namespace analog{
                 birriasdr_cancel_async(self.adapter->device);
                 return;
             }
+            if(!self.suppressed){
+                const int result = suppress_packet_detector(self.adapter->device);
+                if(result < 0 && result != BIRRIASDR_ERROR_BUSY){
+                    self.failure = result;
+                    self.stopping = true;
+                }
+                self.suppressed = result == 0;
+            }
             self.block(iq, n);
         }
         static void on_gap(const birriasdr_recovery_event*, void* context){
             auto& self = *(Implementation*)context;
             self.gap = true;
+            self.suppressed = false; // the adapter may have been restarted
             std::lock_guard<std::mutex> lock(self.mutex);
             self.current.gaps++;
         }
@@ -170,6 +185,7 @@ namespace analog{
         birriasdr_stream_stats stats{};
         birriasdr_get_stream_stats(self.adapter->device, &stats);
         self.adapter.reset();
+        check(self.failure, "packet detector");
         if(result < 0){
             throw std::runtime_error(std::string("video adapter, stream: ") + birriasdr_strerror(result) + " (stage " + std::to_string(stats.stage) + ", firmware state " + std::to_string(stats.firmware_state) + ")");
         }
@@ -184,13 +200,14 @@ namespace analog{
         if(self.counted > 0){
             result.level = std::sqrt(self.square/(2*self.counted))/FULL_SCALE;
             result.clipped = self.clipped/(2*self.counted);
+            result.blanked = self.blanked/self.counted;
         }
-        self.square = self.clipped = self.counted = self.current.backlog = 0;
+        self.square = self.clipped = self.blanked = self.counted = self.current.backlog = 0;
         return result;
     }
     std::vector<Carrier> scan(const Options& options){
         constexpr double FIRST = 5660e6, LAST = 5930e6, STEP = 30e6, EDGE = 16.5e6;
-        constexpr size_t SETTLE = 6000000, KEEP = 2400000; // samples: 150 ms for buffered old samples and gain, 60 ms = 3 fields
+        constexpr size_t SETTLE = 6000000, KEEP = 6000000; // samples: 150 ms for buffered old samples and gain, 150 ms because the check for video fails on 60 ms and needs up to 100
         struct Capture{
             birriasdr_dev_t* device;
             std::mutex mutex;

@@ -126,9 +126,11 @@ int main(int argc, char** argv){
         analog::Receiver receiver(options, [&](const analog::Picture& picture){
             const double age = now() - picture.last;
             std::lock_guard<std::mutex> lock(mutex);
-            worst = std::max(worst, age);
-            sum += age;
-            n++;
+            if(picture.last > 0){
+                worst = std::max(worst, age);
+                sum += age;
+                n++;
+            }
             pal = pal || picture.height != 484;
             if(writer && picture.height == 484){
                 writer->put(picture);
@@ -168,8 +170,8 @@ int main(int argc, char** argv){
             if(t - report >= 1 || finished){
                 const auto s = receiver.status();
                 std::lock_guard<std::mutex> lock(mutex);
-                std::fprintf(stderr, "%6.1f s %-6s %-4s %-6s lines %3.0f%% sync/noise %5.1f | %5.1f pictures/s, %ld withheld | level %4.1f%% clipped %.3f%% | %ld gaps, backlog %.2f ms, decoded after %.2f ms (worst %.2f)\n",
-                    t - start, s.locked ? "LOCKED" : "-", s.standard.c_str(), s.colour ? "colour" : "grey", 100*s.lines_locked, s.sync_snr, (s.pictures - before)/(t - report), s.withheld, 100*s.level, 100*s.clipped, s.gaps, 1e3*s.backlog, n ? 1e3*sum/n : 0, 1e3*worst);
+                std::fprintf(stderr, "%6.1f s %-6s %-4s %-6s lines %3.0f%% sync/noise %5.1f | %5.1f pictures/s, %ld withheld | level %4.1f%% clipped %.3f%% blanked %.3f%% | %ld gaps, backlog %.2f ms, decoded after %.2f ms (worst %.2f)\n",
+                    t - start, s.locked ? "LOCKED" : "-", s.standard.c_str(), s.colour ? "colour" : "grey", 100*s.lines_locked, s.sync_snr, (s.pictures - before)/(t - report), s.withheld, 100*s.level, 100*s.clipped, 100*s.blanked, s.gaps, 1e3*s.backlog, n ? 1e3*sum/n : 0, 1e3*worst);
                 before = s.pictures;
                 report = t;
                 worst = sum = n = 0;
