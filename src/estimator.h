@@ -286,6 +286,7 @@ namespace rl_tools::racing{
         const bool uncertain = attitude_variance*CAMERA::FOCAL*CAMERA::FOCAL > P::ALIGN_ABOVE_STD*P::ALIGN_ABOVE_STD;
         T R[9], optical_from_world[9], position[3], eye[3], expected[COURSE::MARKS][2], rays[COURSE::MARKS][3];
         bool available[COURSE::MARKS];
+        int in_view = 0; // marks that the estimate expects in the picture
         // the measurement is linearized at the prior moved by this error state
         T linearization[6] = {0, 0, 0, 0, 0, 0};
         const auto predict = [&](T border){
@@ -300,12 +301,14 @@ namespace rl_tools::racing{
                     optical_from_world[3*i + j] = mount.axes[3*i]*R[3*j] + mount.axes[3*i + 1]*R[3*j + 1] + mount.axes[3*i + 2]*R[3*j + 2];
                 }
             }
+            in_view = 0;
             for(int mark_i = 0; mark_i < COURSE::MARKS; mark_i++){
                 T mark[3], optical[3];
                 mark_position<COURSE>(device, layout, mark_i, mark);
                 const T ray[3] = {mark[0] - eye[0], mark[1] - eye[1], mark[2] - eye[2]};
                 rotate(optical_from_world, ray, optical);
                 available[mark_i] = project<CAMERA>(optical, expected[mark_i], border) && mark_visible<CAMERA, COURSE>(device, layout, eye, mark_i, mark);
+                in_view += available[mark_i] && expected[mark_i][0] > CAMERA::BORDER && expected[mark_i][0] < CAMERA::WIDTH - CAMERA::BORDER && expected[mark_i][1] > CAMERA::BORDER && expected[mark_i][1] < CAMERA::HEIGHT - CAMERA::BORDER;
                 const T scale = 1/norm(device, ray);
                 rotate_inverse(R, ray, rays[mark_i]);
                 for(int i = 0; i < 3; i++){
@@ -368,7 +371,7 @@ namespace rl_tools::racing{
         for(int pass_i = 0; pass_i < passes; pass_i++){
             int matches[COURSE::MARKS];
             const int n_matches = associate(matches);
-            if(position_variance > P::LOST_POSITION_STD*P::LOST_POSITION_STD && n_matches < P::MIN_MARKS_LOST){
+            if(position_variance > P::LOST_POSITION_STD*P::LOST_POSITION_STD && n_matches < (in_view < 2 ? 2 : in_view < P::MIN_MARKS_LOST ? in_view : P::MIN_MARKS_LOST)){ // in the middle of the box there are never more than three
                 return 0;
             }
             for(int i = 0; i < Estimator<T>::PACKED; i++){
@@ -459,7 +462,9 @@ namespace rl_tools::racing{
         integrate_rotation(device, e.mean.orientation, delta + s::ORIENTATION);
         e.mean.thrust_scale = math::clamp(device.math, e.mean.thrust_scale + delta[s::THRUST], (T)0.5, (T)1.5);
         if(n_detections >= P::RELOCK_DETECTIONS){
-            e.unexplained = used*2 < n_detections ? e.unexplained + 1 : 0;
+            // compared with the marks in view as well: in the middle of the box there are only a few, and more false detections than that
+            const int explainable = in_view < 2 ? 2 : in_view < n_detections ? in_view : n_detections;
+            e.unexplained = used*2 < explainable ? e.unexplained + 1 : 0;
         }
         if(e.unexplained >= P::RELOCK_FRAMES){
             e.unexplained = 0;

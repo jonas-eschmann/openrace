@@ -203,6 +203,63 @@ namespace rl_tools::racing::detector{
             out[((size_t)(i*CAMERA::HEIGHT + y)*CAMERA::WIDTH + x)*3 + c] = normalize_pixel<OUTPUT>(value);
         }
     }
+    // a picture of the real camera with the marks where a reconstruction of the recording puts them
+    struct RealFrame{
+        unsigned pixels[CAMERA::WIDTH*CAMERA::HEIGHT]; // RGBA8
+        Marks marks;
+    };
+    // zoomed and shifted, so that the network cannot learn where in the picture things are in this room
+    struct Crop{
+        int source;
+        float zoom, shift[2];
+    };
+    RL_TOOLS_FUNCTION_PLACEMENT inline Crop sample_crop(unsigned seed, int i, int n_real){
+        Noise noise(seed ^ 0x51ed270bu, i);
+        Crop c;
+        c.source = (int)(noise.uniform()*n_real) % n_real;
+        c.zoom = ::expf(noise.uniform(-0.2f, 0.3f));
+        c.shift[0] = noise.uniform(-30.f, 30.f);
+        c.shift[1] = noise.uniform(-20.f, 20.f);
+        return c;
+    }
+    template <typename DEVICE>
+    __global__ void real_frames_kernel(DEVICE, const RealFrame* real, int n_real, unsigned* frames, Sample* samples, int first, int n, unsigned seed, float strength){
+        const int x = blockIdx.x*blockDim.x + threadIdx.x, y = blockIdx.y*blockDim.y + threadIdx.y, k = blockIdx.z;
+        if(x >= CAMERA::WIDTH || y >= CAMERA::HEIGHT || k >= n){
+            return;
+        }
+        const Crop crop = sample_crop(seed, k, n_real);
+        const RealFrame& source = real[crop.source];
+        constexpr float CENTER[2] = {CAMERA::WIDTH/2.f, CAMERA::HEIGHT/2.f};
+        const float u = (x + 0.5f - CENTER[0] - crop.shift[0])/crop.zoom + CENTER[0] - 0.5f, v = (y + 0.5f - CENTER[1] - crop.shift[1])/crop.zoom + CENTER[1] - 0.5f;
+        unsigned pixel = 0xff000000u;
+        if(u >= 0 && v >= 0 && u < CAMERA::WIDTH - 1 && v < CAMERA::HEIGHT - 1){
+            const int column = (int)u, row = (int)v;
+            const float a = u - column, b = v - row;
+            const unsigned* p = source.pixels + row*CAMERA::WIDTH + column;
+            for(int c = 0; c < 24; c += 8){
+                const float value = (1 - b)*((1 - a)*((p[0] >> c) & 255u) + a*((p[1] >> c) & 255u)) + b*((1 - a)*((p[CAMERA::WIDTH] >> c) & 255u) + a*((p[CAMERA::WIDTH + 1] >> c) & 255u));
+                pixel |= (unsigned)(value + 0.5f) << c;
+            }
+        }
+        frames[((size_t)(first + k)*CAMERA::HEIGHT + y)*CAMERA::WIDTH + x] = pixel;
+        if(x == 0 && y == 0){
+            Sample& s = samples[first + k];
+            for(int mark_i = 0; mark_i < config::COURSE::MARKS; mark_i++){
+                bool inside = true, usable = true;
+                for(int j = 0; j < 2; j++){
+                    const float p = (source.marks.pixel[mark_i][j] - CENTER[j])*crop.zoom + CENTER[j] + crop.shift[j];
+                    s.marks.pixel[mark_i][j] = p;
+                    inside = inside && p > -CELL && p < 2*CENTER[j] + CELL;
+                    usable = usable && p > CAMERA::BORDER && p < 2*CENTER[j] - CAMERA::BORDER;
+                }
+                s.marks.in_image[mark_i] = source.marks.in_image[mark_i] && inside;
+                s.marks.visible[mark_i] = source.marks.visible[mark_i] && usable;
+            }
+            Noise noise(seed, first + k, 7);
+            s.degradation = sample_degradation(noise, 0.4f*strength); // the pictures already went through the real link
+        }
+    }
     struct Metrics{
         float presence_loss, offset_loss;
         float positives, hits, false_alarms, squared_error;

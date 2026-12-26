@@ -60,6 +60,11 @@ namespace rl_tools::racing{
         // The camera always looks at the box: flown straight through, it sees no mark from the far gate on.
         static constexpr T APPROACH_SECONDS = 5, TURN_SECONDS = 4, REST_SECONDS = 2, MIDDLE_HEIGHT = 0.29, TURN_FROM = 0.1; // the turn begins and ends this far from the middle: a little beyond it, the first camera direction shows only three marks
         static constexpr T CROSSING_SECONDS = 2*APPROACH_SECONDS + TURN_SECONDS + REST_SECONDS; // the return begins after the next one
+        // over the middle the shuttle does not wait for the aircraft: only turning brings more marks into view
+        RL_TOOLS_FUNCTION_PLACEMENT static bool turning(T seconds){
+            const T t = seconds > 0 ? seconds - (int)(seconds/CROSSING_SECONDS)*CROSSING_SECONDS : (T)0;
+            return t > APPROACH_SECONDS - 1 && t < APPROACH_SECONDS + TURN_SECONDS;
+        }
         template <typename DEVICE>
         RL_TOOLS_FUNCTION_PLACEMENT static void shuttle(DEVICE& device, T seconds, T position[3], T& heading){ // negative: waits at the start
             const auto ease = [&](T s){

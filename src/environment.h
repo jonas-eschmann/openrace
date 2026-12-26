@@ -48,12 +48,13 @@ namespace rl_tools::racing{
     // what the trained detector does to the ideal marks; the numbers are what evaluate_rendered prints for flights in unseen rooms
     template <typename T>
     struct DetectorModel{
-        static constexpr T MISS = 0.09, OUTLIER = 0.045, PIXEL_STD = 2.2, FRAME_LOSS = 0.02;
+        static constexpr T MISS = 0.09, OUTLIER = 0.03, // of the marks; the detector trained with real pictures reports 0.4 false marks per frame on pictures it has not seen, this is 1
+            PIXEL_STD = 2.2, FRAME_LOSS = 0.02;
         static constexpr T MISS_MOTION = 0.0018;            // per squared pixel of image motion in 10 ms: a mark sweeping at 15 pixels is lost every second time
-        static constexpr T CLOSE = 0.25, MISS_CLOSE = 0.5;  // m; the mark outgrows the detector's field of view
+        static constexpr T CLOSE = 0.3, MISS_CLOSE = 0.3;  // m; the mark outgrows the detector's field of view: 0 to 29 % are missed there
         static constexpr T BLACKOUT_RATE = 0.05;            // analog breakups per second and their duration: assumed for a 3 m link, to be measured
         static constexpr int BLACKOUT_TICKS = 10;
-        static constexpr int MAX_OUTLIERS = 3;
+        static constexpr int MAX_OUTLIERS = 16;
     };
     template <typename T_T, typename T_TI, typename T_COURSE, typename T_VEHICLE, typename T_CAMERA, typename T_TASK, typename T_DETECTOR>
     struct Specification{
@@ -213,7 +214,7 @@ namespace rl_tools::racing{
             detections[n].mark_class = mark_class(mark_i);
             n++;
         }
-        for(int outlier_i = 0; outlier_i < MODEL::MAX_OUTLIERS; outlier_i++){
+        for(int outlier_i = 0; outlier_i < MODEL::MAX_OUTLIERS && n < MAX_DETECTIONS; outlier_i++){
             if(random::uniform_real_distribution(device.random, (T)0, (T)1, rng) < severity*MODEL::OUTLIER*COURSE::MARKS/MODEL::MAX_OUTLIERS){
                 detections[n].pixel[0] = random::uniform_real_distribution(device.random, (T)0, (T)CAMERA::WIDTH, rng);
                 detections[n].pixel[1] = random::uniform_real_distribution(device.random, (T)0, (T)CAMERA::HEIGHT, rng);
@@ -346,7 +347,7 @@ namespace rl_tools::racing{
         }
         const T following = math::clamp(device.math, (TASK::PATIENCE_FAR - norm(device, gap))/(TASK::PATIENCE_FAR - TASK::PATIENCE_NEAR), (T)0, (T)1);
         const T certain = math::clamp(device.math, 2 - uncertainty(device, state.estimator)/(T)0.1, (T)0, (T)1);
-        state.path = math::min(device.math, state.path + SPEC::DT*(state.path < 0 ? (T)1 : following*certain), end);
+        state.path = math::min(device.math, state.path + SPEC::DT*(state.path < 0 || SPEC::COURSE::turning(state.path) ? (T)1 : following*certain), end);
         const T before = state.heading;
         SPEC::COURSE::shuttle(device, state.path, goal, state.heading);
         const T turned = state.heading - before;

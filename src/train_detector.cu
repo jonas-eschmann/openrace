@@ -13,6 +13,7 @@ using config::CAMERA;
 namespace training{
     constexpr TI ROOMS = 40, ROOMS_PER_BATCH = 4, CAMERAS = 8, BATCH = ROOMS_PER_BATCH*CAMERAS;
     constexpr TI VALIDATION_ROOMS = 8, FIRST_VALIDATION_ROOM = 150;
+    constexpr TI REAL = 12; // of the batch are pictures of the real camera, if there are any
     constexpr int STEPS = 2700;
     constexpr float LEARNING_RATE = 2e-3;
     constexpr int WARMUP = 50, RAMP = 500; // the image degradation grows over the first RAMP steps
@@ -51,8 +52,8 @@ detector::Metrics summarize(const detector::Metrics* device_metrics, std::vector
 
 int main(int argc, char** argv){
     using namespace rl_tools;
-    if(argc != 3){
-        std::cerr << "Usage: " << argv[0] << " output-directory seed\n";
+    if(argc != 3 && argc != 5){
+        std::cerr << "Usage: " << argv[0] << " output-directory seed [detector.tar to start from and a file of labelled real pictures (detector::RealFrame)]\n";
         return 2;
     }
     const std::string output_path = argv[1];
@@ -97,6 +98,20 @@ int main(int argc, char** argv){
     typename MODEL::template Buffer<true> buffer;
     malloc(device_gpu, model);
     malloc(device_gpu, buffer);
+    detector::RealFrame* real = nullptr;
+    int n_real = 0;
+    if(argc == 5){
+        load_model(device, model_cpu, "detector", argv[3]);
+        std::ifstream file(argv[4], std::ios::binary);
+        const std::vector<char> bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        n_real = bytes.size()/sizeof(detector::RealFrame);
+        if(n_real == 0 || bytes.size() % sizeof(detector::RealFrame) != 0){
+            throw std::runtime_error(std::string("No labelled pictures in ") + argv[4]);
+        }
+        cudaMalloc(&real, bytes.size());
+        cudaMemcpy(real, bytes.data(), bytes.size(), cudaMemcpyHostToDevice);
+        std::cout << n_real << " real pictures" << std::endl;
+    }
     copy(device, device_gpu, model_cpu, model);
     OPTIMIZER optimizer, optimizer_cpu;
     malloc(device_gpu, optimizer);
@@ -225,6 +240,9 @@ int main(int argc, char** argv){
         }
         const float strength = std::min(1.f, 0.3f + 0.7f*step_i/RAMP);
         render_batch(device_gpu, *rooms, layouts, samples, frames, selection, seed*1000003u + step_i, strength);
+        if(n_real > 0){
+            detector::real_frames_kernel<<<dim3(CAMERA::WIDTH/16, CAMERA::HEIGHT/16, REAL), image_block, 0, device_gpu.stream>>>(tag, real, n_real, frames, samples, (int)(BATCH - REAL), (int)REAL, seed*1000003u + step_i, strength);
+        }
         detector::degrade_kernel<<<image_grid, image_block, 0, device_gpu.stream>>>(tag, frames, samples, data(input), (int)BATCH);
         const float progress = (float)step_i/STEPS;
         get_ref(device, optimizer_cpu.parameters, (TI)0).alpha = LEARNING_RATE*std::min(1.f, (step_i + 1.f)/WARMUP)*(0.02f + 0.98f*(1 + std::cos(math::PI<float>*progress))/2);
