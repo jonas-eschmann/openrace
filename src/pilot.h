@@ -31,6 +31,7 @@ namespace pilot{
         actor::FORWARD<1> policy;
         actor::FORWARD<1>::Buffer<> buffer;
         using HOVER_ACTOR = actor::FORWARD<1, true, HOVER_ENVIRONMENT::Observation>;
+        T smoothness = 0.5;         // of the hover policy, 0: agile, 1: calm
         bool learned_hover = false; // use hover_policy instead of the position controller to take off and hover
         bool manual = false;
         T sticks[4] = {0, 0, 0, 0}; // commands of the person
@@ -121,7 +122,7 @@ namespace rl_tools{
     void hover(DEVICE& device, pilot::Pilot& p, const config::T goal[3], config::T uncertainty, config::T command[4], RNG& rng){
         using namespace config;
         racing::advance_reference<HOVER_SPEC>(device, goal, p.tracker.estimate.position, p.reference, p.reference_velocity, p.integral);
-        racing::write_hover_observation<HOVER_SPEC>(device, p.tracker.estimate, p.reference, p.reference_velocity, p.integral, uncertainty, p.tracker.actions, [&](int i, T value){
+        racing::write_hover_observation<HOVER_SPEC>(device, p.tracker.estimate, p.reference, p.reference_velocity, p.integral, uncertainty, p.tracker.actions, p.smoothness, [&](int i, T value){
             set(device, p.hover_observation, value, 0, 0, i);
         });
         evaluate(device, p.hover_policy, p.hover_observation, p.action, p.hover_buffer, rng, Mode<mode::Evaluation<>>{});

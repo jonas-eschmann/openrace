@@ -9,6 +9,7 @@ namespace config{
     constexpr TI ITERATIONS = 1000;
 #endif
     constexpr TI CURRICULUM = 400; // iterations until sensing faults and penalties reach full strength
+    constexpr TI SMOOTHING_END = 1000; // iterations until the hover policy sees every smoothness
     constexpr T EASIEST_SEVERITY = 0.4, EASIEST_CAUTION = 0.25;
     constexpr TI CRITIC_WARM_UP = 40; // iterations after a warm start in which only the untrained critic learns
     constexpr TI EVALUATION_STEPS = 3000;

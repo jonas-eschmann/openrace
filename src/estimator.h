@@ -73,7 +73,7 @@ namespace rl_tools::racing{
         rotate_inverse(R, m.velocity, v_body);
         const T previous = m.acceleration;
         constexpr int SUBSTEPS = 4;
-        const T h = dt/SUBSTEPS, blend = h/VEHICLE::MOTOR_LAG;
+        const T h = dt/SUBSTEPS, rising = h/VEHICLE::MOTOR_LAG, falling = h/VEHICLE::MOTOR_LAG_FALLING, blend = (rising + falling)/2;
         for(int substep = 0; substep < SUBSTEPS; substep++){
             T u[3], mix[4], throttle = math::clamp(device.math, command[0], (T)0, (T)1);
             for(int i = 0; i < 3; i++){
@@ -81,7 +81,7 @@ namespace rl_tools::racing{
             }
             const T applied = mixer(device, u, throttle, mix);
             const T target = nominal_acceleration<VEHICLE>(device, throttle);
-            m.acceleration += (target - m.acceleration)*blend;
+            m.acceleration += (target - m.acceleration)*(target > m.acceleration ? rising : falling);
             for(int i = 0; i < 3; i++){
                 m.rate_acceleration[i] += (applied*u[i]*mixer_authority<VEHICLE, T>(i) - m.rate_acceleration[i])*blend;
                 m.rate[i] += m.rate_acceleration[i]*h;

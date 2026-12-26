@@ -22,7 +22,7 @@ namespace stress{
     }
     struct Result{
         std::string end = "hovering";
-        T settled_error = 0, worst_error = 0, estimate_error = 0, speed = 0, seconds = 0;
+        T settled_error = 0, worst_error = 0, estimate_error = 0, speed = 0, seconds = 0, shaking = 0;
     };
     // from the floor through take-off and `seconds` of hover, as with `fly` and laps = 0
     template <typename DEVICE, typename RNG>
@@ -40,6 +40,7 @@ namespace stress{
         init(device, p, s.parameters.surveyed, 0);
         T command[4] = {0, 0, 0, 0};
         int airborne = 0, counted = 0;
+        T last[3] = {0, 0, 0};
         bool high = false;
         const int limit = seconds/ENVIRONMENT_SPEC::DT;
         for(int tick = 0; tick < limit + 1000; tick++){
@@ -57,7 +58,14 @@ namespace stress{
                 error += (body.position[i] - COURSE::start(i))*(body.position[i] - COURSE::start(i));
                 miss += (body.position[i] - p.tracker.estimate.position[i])*(body.position[i] - p.tracker.estimate.position[i]);
             }
+            T acceleration = 0;
+            for(int i = 0; i < 3; i++){
+                const T a = (body.linear_velocity[i] - last[i])/ENVIRONMENT_SPEC::DT;
+                acceleration += a*a;
+                last[i] = body.linear_velocity[i];
+            }
             if(airborne > 300){
+                result.shaking += acceleration;
                 result.settled_error += error;
                 result.estimate_error += miss;
                 result.speed += racing::norm(device, body.linear_velocity)*racing::norm(device, body.linear_velocity);
@@ -91,6 +99,7 @@ namespace stress{
         }
         result.settled_error = std::sqrt(result.settled_error/std::max(1, counted));
         result.estimate_error = std::sqrt(result.estimate_error/std::max(1, counted));
+        result.shaking = std::sqrt(result.shaking/std::max(1, counted));
         result.speed = std::sqrt(result.speed/std::max(1, counted));
         return result;
     }

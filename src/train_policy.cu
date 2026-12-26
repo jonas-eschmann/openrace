@@ -62,12 +62,13 @@ double seconds_since(const std::chrono::steady_clock::time_point& start){
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
-void configure(BATCH& batch, T hover_start, T severity, T caution = 1){
+void configure(BATCH& batch, T hover_start, T severity, T caution = 1, T smoothest = 1){
     std::vector<TRAINED> environments(N_ENVIRONMENTS);
     for(auto& environment: environments){
         environment.hover_start = hover_start;
         environment.severity = severity;
         environment.caution = caution;
+        environment.smoothest = smoothest;
     }
     cudaMemcpy(rlt::data(batch.environments), environments.data(), environments.size()*sizeof(TRAINED), cudaMemcpyHostToDevice);
 }
@@ -245,9 +246,9 @@ int main(int argc, char** argv){
     curve << "iteration,seconds,reward,crashes_per_second,passed,estimate_error\n";
     for(TI iteration = 0; iteration < ITERATIONS; iteration++){
         const T remaining = 1 - (T)iteration/ITERATIONS;
-        if(argc == 3 && iteration <= CURRICULUM && iteration % 10 == 0){ // under full difficulty from the start, hovering is the best the policy finds
-            const T difficulty = (T)iteration/CURRICULUM;
-            configure(environment, TRAINED_TASK::HOVER_START, TRAINED_TASK::SENSING_SEVERITY*(EASIEST_SEVERITY + (1 - EASIEST_SEVERITY)*difficulty), EASIEST_CAUTION + (1 - EASIEST_CAUTION)*difficulty);
+        if(argc == 3 && iteration <= SMOOTHING_END && iteration % 10 == 0){ // under full difficulty from the start, hovering is the best the policy finds
+            const T difficulty = std::min((T)1, (T)iteration/CURRICULUM), smoothest = std::clamp(((T)iteration - CURRICULUM)/(T)(SMOOTHING_END - CURRICULUM), (T)0, (T)1); // costs of motion from the start teach it to stay on the floor
+            configure(environment, TRAINED_TASK::HOVER_START, TRAINED_TASK::SENSING_SEVERITY*(EASIEST_SEVERITY + (1 - EASIEST_SEVERITY)*difficulty), EASIEST_CAUTION + (1 - EASIEST_CAUTION)*difficulty, smoothest);
         }
         get_ref(device, actor_optimizer_cpu.parameters, (TI)0).alpha = FINAL_LEARNING_RATE + (INITIAL_LEARNING_RATE - FINAL_LEARNING_RATE)*remaining;
         copy(device, device_gpu, actor_optimizer_cpu.parameters, critic_optimizer.parameters);

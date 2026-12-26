@@ -93,6 +93,7 @@ int main(int argc, char** argv){
     std::string controller = "auto", manual;
     int arm_axis = airframe::ARM;
     int test_axis = -1;
+    T smoothness = 0.5;
     std::vector<T> from;
     for(; argc > 2; argc -= 2){
         const std::string option = argv[argc - 2];
@@ -112,6 +113,9 @@ int main(int argc, char** argv){
                 from.push_back(std::stof(value));
             }
         }
+        else if(option == "--smoothness"){
+            smoothness = std::stof(argv[argc - 1]);
+        }
         else if(option == "--test-inputs"){
             test_axis = std::stoi(argv[argc - 1]);
         }
@@ -122,8 +126,8 @@ int main(int argc, char** argv){
             break;
         }
     }
-    if(argc != 7 || (!from.empty() && (from.size() != 3 || manual.empty()))){ // the policies only know the usual side
-        std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [--video MHz] [--deadman auto|/dev/input/eventN] [--manual auto|/dev/input/eventN [--arm-axis N] [--start X,Y,HEADING] [--test-inputs AXIS]]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  policy.tar: hover.tar, which takes off and hovers, has to lie next to it\n  --deadman: game controller whose right shoulder button must be held to fly, by default the only one connected\n  --manual: an EdgeTX radio in USB joystick mode flies, the policies and the game controller are not used; the motors run while the switch on axis N (default 4, channel 5) is up\n  --test-inputs: while the switch on this axis is up, small quick inputs are added in flight to measure the response\n  --start: where the aircraft stands in metres and degrees, for example 0.95,0,180 on the other side of the box; only with --manual\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until the button is released\n";
+    if(argc != 7 || !(smoothness >= 0 && smoothness <= 1) || (!from.empty() && (from.size() != 3 || manual.empty()))){ // the policies only know the usual side
+        std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [--video MHz] [--smoothness 0..1] [--deadman auto|/dev/input/eventN] [--manual auto|/dev/input/eventN [--arm-axis N] [--start X,Y,HEADING] [--test-inputs AXIS]]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  --smoothness: of the hover, 0: holds the position tightly, 1: calmest but drifts in a draught, default 0.5\n  policy.tar: hover.tar, which takes off and hovers, has to lie next to it\n  --deadman: game controller whose right shoulder button must be held to fly, by default the only one connected\n  --manual: an EdgeTX radio in USB joystick mode flies, the policies and the game controller are not used; the motors run while the switch on axis N (default 4, channel 5) is up\n  --test-inputs: while the switch on this axis is up, small quick inputs are added in flight to measure the response\n  --start: where the aircraft stands in metres and degrees, for example 0.95,0,180 on the other side of the box; only with --manual\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until the button is released\n";
         return 2;
     }
     const std::string radio_path = argv[4];
@@ -146,6 +150,7 @@ int main(int argc, char** argv){
     load_actor(device, p->policy, argv[1]);
     load_actor<HOVER_ENVIRONMENT::Observation>(device, p->hover_policy, (std::filesystem::path(argv[1]).parent_path()/"hover.tar").string());
     p->learned_hover = true;
+    p->smoothness = smoothness;
     racing::Layout<T, COURSE::GATES> layout;
     racing::load_layout(device, layout, argv[3]);
     init(device, *p, layout, laps, from.empty() ? nullptr : from.data());

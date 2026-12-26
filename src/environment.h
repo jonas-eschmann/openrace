@@ -32,8 +32,10 @@ namespace rl_tools::racing{
         static constexpr T SENSING_SEVERITY = 2;
         static constexpr T EASIEST_ERRORS = 0.3, HARDEST_ERRORS = 1.1; // range of the level of every factor in src/stress.h
         static constexpr T CRASH = 10;
-        static constexpr T POSITION = 10, POSITION_SCALE = 0.1;  // per second: distance to the reference beyond the scale costs linearly, below it quadratically
-        static constexpr T VELOCITY = 1.0, HEADING = 2.0, RATE = 0.03, CHANGE = 0.15, UNCERTAINTY = 4;
+        static constexpr T POSITION = 20, POSITION_SCALE = 0.2;  // per second: distance to the reference beyond the scale costs linearly, below it quadratically
+        static constexpr T VELOCITY = 0.2, HEADING = 2.0, CHANGE = 0.1, UNCERTAINTY = 4;
+        static constexpr T AGILE_SHAKING = 0.02, CALM_SHAKING = 2; // per second and (m/s^2)^2 of acceleration at smoothness 0 and 1, geometric in between
+        static constexpr T RATE_SHAKING = 4;                            // (m/s^2)^2 that 1 (rad/s)^2 counts as
         static constexpr T THROTTLE_AUTHORITY = 0.5, RATE_AUTHORITY = 0.4; // share of the action range of the race policy
         static constexpr T REFERENCE_SPEED = 0.4, INTEGRAL_LIMIT = 0.5;
         static constexpr T LOST_UNCERTAINTY = 0.3;              // the pilot cuts the motors
@@ -76,6 +78,7 @@ namespace rl_tools::racing{
         T focal_scale;
         T latency; // ticks
         stress::Disturbance<T> disturbance;
+        T smoothness; // 0: agile, 1: calm; chosen by the pilot, known to the policy
     };
     template <typename SPEC>
     struct EnvironmentState{
@@ -101,7 +104,7 @@ namespace rl_tools::racing{
     template <typename T_SPEC>
     struct Observation{
         using TI = typename T_SPEC::TI;
-        static constexpr TI DIM = 3 + 3 + 9 + 3 + 3 + 1 + 1 + (T_SPEC::TASK::HOVER ? 6 : 12*T_SPEC::LOOKAHEAD) + 4*T_SPEC::HISTORY;
+        static constexpr TI DIM = 3 + 3 + 9 + 3 + 3 + 1 + 1 + (T_SPEC::TASK::HOVER ? 6 : 12*T_SPEC::LOOKAHEAD) + 4*T_SPEC::HISTORY + (T_SPEC::TASK::HOVER ? 1 : 0);
         using SHAPE = tensor::Shape<TI, DIM>;
     };
     template <typename T_SPEC>
@@ -121,6 +124,7 @@ namespace rl_tools::racing{
         using ObservationPrivileged = racing::ObservationPrivileged<SPEC>;
         T hover_start = SPEC::TASK::HOVER_START; // share of episodes that start hovering in front of the box, the rest start mid-lap
         T severity = SPEC::TASK::SENSING_SEVERITY;
+        T smoothest = 1; // upper end of the smoothness that is sampled
         T caution = 1; // scales what crashing and losing the position cost
         static constexpr TI N_AGENTS = 1;
         static constexpr TI ACTION_DIM = 4;
@@ -263,7 +267,7 @@ namespace rl_tools::racing{
     }
     // the same for the hover policy; everything horizontal is expressed in the heading of the box
     template <typename SPEC, typename DEVICE, typename T, typename SET>
-    RL_TOOLS_FUNCTION_PLACEMENT int write_hover_observation(DEVICE& device, const Motion<T>& m, const T reference[3], const T reference_velocity[3], const T integral[3], T uncertainty, const T actions[][4], SET&& write){
+    RL_TOOLS_FUNCTION_PLACEMENT int write_hover_observation(DEVICE& device, const Motion<T>& m, const T reference[3], const T reference_velocity[3], const T integral[3], T uncertainty, const T actions[][4], T smoothness, SET&& write){
         T R[9];
         quaternion_to_matrix(m.orientation, R);
         int n = 0;
@@ -295,6 +299,7 @@ namespace rl_tools::racing{
                 write(n++, actions[age][i]*2);
             }
         }
+        write(n++, 2*smoothness - 1);
         return n;
     }
     // policy output -> the action the simulator and the filter use
@@ -385,6 +390,7 @@ namespace rl_tools{
         p.focal_scale = 1 + uniform((T)0.015);
         p.latency = SPEC::LATENCY_TICKS + uniform((T)0.5);
         p.disturbance = {};
+        p.smoothness = random::uniform_real_distribution(device.random, (T)0, env.smoothest, rng);
         if constexpr(TASK::HOVER){
             T level[stress::FACTORS];
             for(int i = 0; i < stress::FACTORS; i++){
@@ -716,8 +722,17 @@ namespace rl_tools{
                 const T excess = math::max(device.math, math::abs(device.math, get(action, 0, i)) - 1, (T)0);
                 change += difference*difference + (T)0.1*excess*excess;
             }
+            T acceleration = 0;
+            for(int i = 0; i < 3; i++){
+                const T a = (body.linear_velocity[i] - state.vehicle.body.linear_velocity[i])/SPEC::DT;
+                acceleration += a*a;
+            }
+            // position error against shaking: the dial sets the price of the second. Take-off is always brisk
+            const T smoothness = next.airborne ? p.smoothness : (T)0;
+            const T price = next.airborne ? TASK::AGILE_SHAKING*math::exp(device.math, smoothness*math::log(device.math, TASK::CALM_SHAKING/TASK::AGILE_SHAKING)) : (T)0;
+            const T shaking = acceleration + TASK::RATE_SHAKING*rate;
             const T scale = TASK::POSITION_SCALE, position_cost = math::sqrt(device.math, distance + scale*scale) - scale, heading = R[3];
-            return SPEC::DT*(1 - TASK::POSITION*position_cost - TASK::VELOCITY*speed - TASK::HEADING*heading*heading - TASK::RATE*rate - TASK::UNCERTAINTY*uncertainty(device, next.estimator)) - TASK::CHANGE*change - (next.crashed ? TASK::CRASH : (T)0);
+            return SPEC::DT*(1 - TASK::POSITION*position_cost - price*shaking - TASK::VELOCITY*speed - TASK::HEADING*heading*heading - TASK::UNCERTAINTY*uncertainty(device, next.estimator)) - TASK::CHANGE*change - (next.crashed ? TASK::CRASH : (T)0);
         }
         T center[3], before[3], after[3];
         passage_point<typename SPEC::COURSE>(device, p.actual, state.target, (T)0, (T)0, (T)0, center);
@@ -749,7 +764,7 @@ namespace rl_tools{
             set(observation, 0, i, value);
         };
         if constexpr(SPEC::TASK::HOVER){
-            racing::write_hover_observation<SPEC>(device, state.estimate, state.reference, state.reference_velocity, state.integral, racing::uncertainty(device, state.estimator), state.actions, write);
+            racing::write_hover_observation<SPEC>(device, state.estimate, state.reference, state.reference_velocity, state.integral, racing::uncertainty(device, state.estimator), state.actions, p.smoothness, write);
         }
         else{
             racing::write_observation<SPEC>(device, state.estimate, p.surveyed, state.estimated_target, racing::uncertainty(device, state.estimator), state.actions, write);
@@ -768,7 +783,7 @@ namespace rl_tools{
         true_motion(state, truth);
         int n;
         if constexpr(SPEC::TASK::HOVER){
-            n = write_hover_observation<SPEC>(device, truth, state.reference, state.reference_velocity, state.integral, uncertainty(device, state.estimator), state.actions, write);
+            n = write_hover_observation<SPEC>(device, truth, state.reference, state.reference_velocity, state.integral, uncertainty(device, state.estimator), state.actions, p.smoothness, write);
             for(int i = 0; i < 3; i++){
                 write(n++, 2*p.disturbance.bias[i]);
                 write(n++, state.disturbance.gust[i]);

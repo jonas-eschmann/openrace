@@ -12,20 +12,20 @@
 #include <thread>
 #include <vector>
 
-// test_hover hover.tar [flights] [seconds] [seed]; "-" instead of the policy tests the position controller
+// test_hover hover.tar [flights] [seconds] [seed] [smoothness]; "-" instead of the policy tests the position controller
 //: take-off and hover with one model error at a time and with all of them
 using namespace config;
 int main(int argc, char** argv){
     using namespace rl_tools;
     if(argc < 2){
-        std::fprintf(stderr, "Usage: %s hover.tar|- [flights] [seconds] [seed]\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s hover.tar|- [flights] [seconds] [seed] [smoothness]\n", argv[0]);
         return 2;
     }
     const int flights = argc > 2 ? std::atoi(argv[2]) : 400;
     const T seconds = argc > 3 ? std::atof(argv[3]) : 12;
     const int first = argc > 4 ? std::atoi(argv[4]) : 1000; // random seed of the first flight
     int failures = 0;
-    std::printf("%-22s %7s %9s %9s %9s %9s  %s\n", "model errors", "failed", "error", "95 %", "estimate", "speed", "ends");
+    std::printf("%-22s %7s %9s %9s %9s %9s %9s  %s\n", "model errors", "failed", "error", "95 %", "estimate", "speed", "shaking", "ends");
     for(int row = 0; row < stress::N + 4; row++){
         T level[stress::N] = {};
         std::string name = "training";
@@ -48,6 +48,7 @@ int main(int argc, char** argv){
                 init(device);
                 pilot::Pilot p;
                 malloc(device, p);
+                p.smoothness = argc > 5 ? std::atof(argv[5]) : 0.5;
                 p.learned_hover = std::string(argv[1]) != "-";
                 if(p.learned_hover){
                     load_actor<HOVER_ENVIRONMENT::Observation>(device, p.hover_policy, argv[1]);
@@ -66,18 +67,19 @@ int main(int argc, char** argv){
         }
         std::map<std::string, int> ends;
         std::vector<T> errors;
-        double estimate = 0, speed = 0;
+        double estimate = 0, speed = 0, shaking = 0;
         for(const auto& r: results){
             ends[r.end]++;
             if(r.end == "hovering"){
                 errors.push_back(r.settled_error);
                 estimate += r.estimate_error;
                 speed += r.speed;
+                shaking += r.shaking;
             }
         }
         std::sort(errors.begin(), errors.end());
         const int n = errors.size(), failed = flights - n;
-        std::printf("%-22s %5.1f %% %7.1f cm %6.1f cm %6.1f cm %5.2f m/s ", name.c_str(), 100.0*failed/flights, n ? 100*errors[n/2] : 0, n ? 100*errors[n*95/100] : 0, 100*estimate/std::max(1, n), speed/std::max(1, n));
+        std::printf("%-22s %5.1f %% %7.1f cm %6.1f cm %6.1f cm %5.2f m/s %4.2f m/s2 ", name.c_str(), 100.0*failed/flights, n ? 100*errors[n/2] : 0, n ? 100*errors[n*95/100] : 0, 100*estimate/std::max(1, n), speed/std::max(1, n), shaking/std::max(1, n));
         for(const auto& [end, count]: ends){
             std::printf(" %s %d", end.c_str(), count);
         }
