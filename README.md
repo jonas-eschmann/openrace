@@ -102,7 +102,7 @@ Do these in order, each before the first powered flight that depends on it. The 
    save
    ```
    Props off: check in the Receiver tab that `fly` moves the channels in the right direction (roll right, nose down and yaw right are above 1500) and that stopping `fly` disarms.
-2. **Radio.** Set `CRSF_BAUD` and the channel order in `src/airframe.h` for the transmitter module. Set the receiver's failsafe to drop.
+2. **Radio.** `CRSF_BAUD` and the channel order in `src/airframe.h` fit a RadioMaster Ranger Nano set up as in [jonas-eschmann/elrs](https://github.com/jonas-eschmann/elrs). Set the receiver's failsafe to drop.
 3. **Survey.** Clear the floor within 1.2 m in x and 0.9 m in y of the box, including the bag and the cartons visible in the photos. Photograph the assembled box and run `survey/photo_survey.py`, then write one line per gate to `survey/layout.txt`. A box within 3 cm and 4 degrees of the present one needs no retraining. The scale assumes gates 58 cm wide: measure one.
 4. **Camera.** Set the camera to about 25 degrees. Measure the lens with a checkerboard, then the tilt with the aircraft standing flat and still on one or two measured spots, a few seconds on each:
    ```bash
@@ -115,8 +115,8 @@ Do these in order, each before the first powered flight that depends on it. The 
    `-` means that nothing is transmitted. Copy the tilt to `src/camera.h`. Retrain both networks if the tilt is more than 2 degrees from 25.
 5. **Video delay.** Film an LED that is switched together with a timestamped USB event and set `VIDEO_DELAY`.
 6. **Aircraft.** Fly by hand with Blackbox on, and replace mass, thrust curve, motor lag, drag and above all the rate-loop response (`rate_p`, `rate_d`) in `src/vehicle.h`; none of them is published. Then retrain the policy.
-7. **Hover.** Run `fly` with `laps` = 0: it takes off from the floor at (-0.95, 0), facing the box, and hovers until a key is pressed. Compare `flight.csv` with a tape measure.
-8. **Race.** One lap, then more. SPACE starts, **any other key cuts the motors**. They are also cut when the position is uncertain by more than 0.3 m, no gate has been recognised for 0.6 s, the aircraft leaves the flyable volume or the video ends.
+7. **Hover.** Run `fly` with `laps` = 0: it takes off from the floor at (-0.95, 0), facing the box, and hovers until the button is released, then drops. Compare `flight.csv` with a tape measure.
+8. **Race.** One lap, then more. It flies only while the right shoulder button of a game controller is held, and releasing it cuts the motors at once, also in the air. `fly` does not start without a controller. **Ctrl+C also cuts the motors.** They are also cut when the position is uncertain by more than 0.3 m, no gate has been recognised for 0.6 s, the aircraft leaves the flyable volume or the video ends.
 
 After the first flights, replace the detector error model in `src/environment.h` (misses, outliers, dropouts per second and their length) by what `marks.csv` and `flight.csv` show.
 

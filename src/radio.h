@@ -8,6 +8,8 @@ namespace radio{
     using T = config::T;
     constexpr int CHANNELS = 16, FRAME_SIZE = 26;
     constexpr int CRSF_MIN = 172, CRSF_MID = 992, CRSF_MAX = 1811;
+    // Betaflight sees 881 us + 0.6248 us per count. A stick is fully deflected 500 us from the centre, throttle runs from min_check = 1050 us to 2000 us
+    constexpr T CRSF_DEFLECTION = 500/0.6248, CRSF_IDLE = (1050 - 881)/0.6248, CRSF_FULL = (2000 - 881)/0.6248;
 
     inline T stick_to_rate(T stick){
         using namespace airframe;
@@ -24,7 +26,7 @@ namespace radio{
         return std::copysign((low + high)/2, rate);
     }
     inline int stick_to_channel(T stick){
-        return std::lround(CRSF_MID + std::fmin(std::fmax(stick, (T)-1), (T)1)*(CRSF_MAX - CRSF_MID));
+        return std::lround(CRSF_MID + std::fmin(std::fmax(stick, (T)-1), (T)1)*CRSF_DEFLECTION);
     }
     // Betaflight: roll right, pitch forward and yaw right are positive
     inline void command_to_channels(const T command[4], bool armed, int channels[CHANNELS]){
@@ -34,14 +36,14 @@ namespace radio{
         channels[airframe::ROLL] = stick_to_channel(rate_to_stick(command[1]));
         channels[airframe::PITCH] = stick_to_channel(rate_to_stick(command[2]));
         channels[airframe::YAW] = stick_to_channel(-rate_to_stick(command[3]));
-        channels[airframe::THROTTLE] = std::lround(CRSF_MIN + std::fmin(std::fmax(command[0], (T)0), (T)1)*(CRSF_MAX - CRSF_MIN));
+        channels[airframe::THROTTLE] = command[0] > 0 ? std::lround(CRSF_IDLE + std::fmin(command[0], (T)1)*(CRSF_FULL - CRSF_IDLE)) : CRSF_MIN; // it only arms below min_check
         channels[airframe::ARM] = armed ? CRSF_MAX : CRSF_MIN;
     }
     inline void channels_to_command(const int channels[CHANNELS], T command[4]){
         const auto stick = [&](int channel){
-            return (channels[channel] - CRSF_MID)/(T)(CRSF_MAX - CRSF_MID);
+            return (channels[channel] - CRSF_MID)/CRSF_DEFLECTION;
         };
-        command[0] = (channels[airframe::THROTTLE] - CRSF_MIN)/(T)(CRSF_MAX - CRSF_MIN);
+        command[0] = std::fmax((channels[airframe::THROTTLE] - CRSF_IDLE)/(CRSF_FULL - CRSF_IDLE), (T)0);
         command[1] = stick_to_rate(stick(airframe::ROLL));
         command[2] = stick_to_rate(stick(airframe::PITCH));
         command[3] = -stick_to_rate(stick(airframe::YAW));

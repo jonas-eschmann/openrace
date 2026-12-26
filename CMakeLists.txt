@@ -38,6 +38,9 @@ add_executable(fly src/fly.cu)
 target_link_libraries(fly PRIVATE RLtools::RLtools)
 set_target_properties(fly PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
 add_executable(simulate_link tests/simulate_link.cu src/stb.cpp)
+add_library(fake_controller SHARED tests/fake_controller.c)
+target_link_libraries(fake_controller PRIVATE ${CMAKE_DL_LIBS})
+add_dependencies(simulate_link fake_controller) # both are only for tests/loopback.py
 target_link_libraries(simulate_link PRIVATE RLtools::RLtools hyperlux_backend hyperlux_stb)
 set_target_properties(simulate_link PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
 

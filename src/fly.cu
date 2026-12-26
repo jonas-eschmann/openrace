@@ -7,6 +7,7 @@
 #include "radio.h"
 #include "recorder.h"
 #include "serial.h"
+#include "deadman.h"
 #include "video.h"
 #include <chrono>
 #include <csignal>
@@ -17,8 +18,8 @@
 #include <sstream>
 #include <thread>
 
-// fly policy.tar detector.tar layout.txt /dev/ttyUSB0 laps log-directory [keyboard] --video 5800
-// kp_live --scan --frames | fly policy.tar detector.tar layout.txt /dev/ttyUSB0 laps log-directory [keyboard]
+// fly policy.tar detector.tar layout.txt /dev/ttyUSB0 laps log-directory --video 5800
+// kp_live --scan --frames | fly policy.tar detector.tar layout.txt /dev/ttyUSB0 laps log-directory
 namespace rlt = rl_tools;
 namespace racing = rlt::racing;
 namespace detector = rlt::racing::detector;
@@ -86,13 +87,23 @@ double seconds(Clock::duration d){
 int main(int argc, char** argv){
     using namespace rl_tools;
     analog::Options video_options;
-    const bool live = argc > 2 && std::string(argv[argc - 2]) == "--video";
-    if(live){
-        video_options.mhz = std::stod(argv[argc - 1]);
-        argc -= 2;
+    bool live = false;
+    std::string controller = "auto";
+    for(; argc > 2; argc -= 2){
+        const std::string option = argv[argc - 2];
+        if(option == "--video"){
+            live = true;
+            video_options.mhz = std::stod(argv[argc - 1]);
+        }
+        else if(option == "--deadman"){
+            controller = argv[argc - 1];
+        }
+        else{
+            break;
+        }
     }
-    if(argc != 7 && argc != 8){
-        std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [keyboard] [--video MHz]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until a key is pressed\n";
+    if(argc != 7){
+        std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [--video MHz] [--deadman auto|/dev/input/eventN]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  --deadman: game controller whose right shoulder button must be held to fly, by default the only one connected\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until the button is released\n";
         return 2;
     }
     const std::string radio_path = argv[4], log_path = argv[6];
@@ -118,10 +129,14 @@ int main(int argc, char** argv){
     detector::detect(device, device_gpu, *inference, image.data(), pending); // the first call compiles and allocates
 
     const bool transmit = radio_path != "-";
+    std::unique_ptr<Deadman> deadman;
+    if(transmit){
+        deadman = std::make_unique<Deadman>(controller);
+    }
     const int port = transmit ? open_raw(radio_path, airframe::CRSF_BAUD) : -1;
-    const int keyboard = open_raw(argc == 8 ? argv[7] : "/dev/tty", 0);
     std::signal(SIGINT, [](int){ interrupted = 1; });
     std::signal(SIGTERM, [](int){ interrupted = 1; });
+    std::signal(SIGHUP, [](int){ interrupted = 1; }); // the terminal was closed
     enum{ FLIGHT, UPDATES, MARKS, VIDEO };
     Recorder recorder({log_path + "/flight.csv", log_path + "/updates.csv", log_path + "/marks.csv", log_path + "/onboard.rgb"});
     recorder.write(FLIGHT, "t,phase,x,y,z,qw,qx,qy,qz,vx,vy,vz,uncertainty,thrust_scale,marks_used,passed,throttle,roll_rate,pitch_rate,yaw_rate,video_age,late\n");
@@ -145,10 +160,10 @@ int main(int argc, char** argv){
     auto next = start;
     long seen = 0, late_ticks = 0, ticks = 0, recorded = 0, frame_recorded = -1; // index in onboard.rgb of the frame `pending` came from, -1 if it was dropped
     double worst_detection = 0;
-    bool fresh = false, go = false, kill = false;
+    bool fresh = false, go = false, kill = false, released = false;
     Clock::time_point exposure = start;
     T command[4] = {0, 0, 0, 0};
-    std::cout << "SPACE takes off once the position is known, any other key cuts the motors" << std::endl;
+    std::cout << (deadman ? "Holding the right shoulder button takes off once the position is known, releasing it cuts the motors" : "Only looking") << ", Ctrl+C ends" << std::endl;
     while(true){
         next += TICK;
         std::this_thread::sleep_until(next);
@@ -172,14 +187,11 @@ int main(int argc, char** argv){
             fresh = true;
             frame_recorded = recorder.write(VIDEO, std::string(image.begin(), image.end()), true) ? recorded++ : -1;
         }
-        char key;
-        while(::read(keyboard, &key, 1) == 1){
-            if(key == ' ' && !go){
-                go = true;
-            }
-            else{
-                kill = true;
-            }
+        if(deadman){
+            const bool held = deadman->held();
+            released = released || !held; // a button that is stuck or already pressed at the start does not count
+            go = held && released;
+            kill = !held && p->phase != pilot::Phase::GROUND;
         }
         // The estimator is told that every frame is exactly LATENCY old, so a frame waits for the tick closest to that age
         const auto now = Clock::now();
