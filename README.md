@@ -200,6 +200,20 @@ The real aircraft flew `final/10` for 41 laps without a crash, 3.7 to 3.8 s per 
 
 The black dashes in some recordings are samples blanked by the adapter. The register in `src/packet_detector.c` keeps its value and halves them, but does not stop them.
 
+`final/13` and `final/14` are trained at a speed limit of 3.5 m/s, `final/13` with draughts at full level (`--stages 2.5:1.0,3.0:1.0,3.5:1.0`), `final/14` from `final/12` with half of that (`--stages 3.5:1.0:0.5`, seed 3). Laps of the real aircraft repeat within 0.8 to 1.5 cm, which the simulation shows with draughts at 25 to 35 %. 1000 flights of three laps with `measured` aircraft, draughts at 35 % and all other errors at:
+
+| Policy | Lap | Mean, top | 50 % | 75 % |
+|---|---|---|---|---|
+| `final/12` | 3.38 s | 2.6, 3.8 m/s | 1.5 % | 3.5 % |
+| `final/13` | 3.02 s | 2.8, 4.2 m/s | 1.4 % | 4.5 % |
+| `final/14` | 2.78 s | 3.0, 4.3 m/s | 1.9 % | 7.7 % |
+
+Both have a new `stop.tar`. With the old one most failures at 3.5 m/s were in the stop: it sank to the floor while it braked. Three things were needed together: the whole range of throttle and turn rates instead of the share the hover has, a crash that costs more than a hard stop, and episodes that begin with states recorded at the finish: `test_race POLICY 300 1 SEED measured FINISHES`, then `train_stop OUTPUT SEED HOVER.tar --errors 0.6 --finishes FINISHES`. Crashes in the stop went from 24 in 600 flights to 2 in 1000. Stop policies up to `final/12` still fly with the limits of the hover; the file says which kind it is.
+
+The landing cut the motors when its reference had reached the floor, in 6 to 7 % of these simulated flights with the aircraft still more than 12 cm up. The reference now waits for the aircraft (0 to 0.4 %), and `test_race` no longer counts that as landed; the tables up to here do.
+
+Going on from `final/14` gave 2.7 s, but 3 to 7 % failures at 50 %; at 4.0 m/s 2.5 s and 5 %, half of them still in the stop.
+
 Earlier results, with an aircraft model that has since been replaced and without model errors:
 
 | `SPEED_LIMIT`, `CRASH`, `SENSING_SEVERITY` | Mean speed | Median lap | Crashed within 20 s on rendered video |

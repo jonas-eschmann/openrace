@@ -37,7 +37,9 @@ namespace rl_tools::racing{
         static constexpr T VELOCITY = 0.2, HEADING = 2.0, CHANGE = 0.1, UNCERTAINTY = 4;
         static constexpr T AGILE_SHAKING = 0.02, CALM_SHAKING = 2; // per second and (m/s^2)^2 of acceleration at smoothness 0 and 1, geometric in between
         static constexpr T RATE_SHAKING = 4;                            // (m/s^2)^2 that 1 (rad/s)^2 counts as
-        static constexpr T THROTTLE_AUTHORITY = 0.5, RATE_AUTHORITY = 0.4; // share of the action range of the race policy
+        static constexpr T THROTTLE_AUTHORITY = 0.5, RATE_AUTHORITY = 0.4; // share of the action range of the race policy that an output of 1 commands
+        static constexpr T SMOOTHEST = 1; // upper end of the smoothness in training
+        static constexpr bool FULL_AUTHORITY = false;      // whether outputs beyond 1 count, up to the whole range
         static constexpr T REFERENCE_SPEED = 0.4, INTEGRAL_LIMIT = 0.5;
         static constexpr T LOST_UNCERTAINTY = 0.3;              // the pilot cuts the motors
         static constexpr T CLEARANCE = 4.0, CLEARANCE_MARGIN = 0.08;
@@ -51,7 +53,10 @@ namespace rl_tools::racing{
     template <typename T>
     struct StopTask: HoverTask<T>{
         static constexpr T STOP_START = 0.8, PATH_START = 0, FLOOR_START = 0;
+        static constexpr bool FULL_AUTHORITY = true;       // with the limits of the hover it sinks to the floor while it brakes from the bank of the last turn at 3.5 m/s and more
         static constexpr T UNCERTAINTY = 20;
+        static constexpr T CRASH = 60;                    // a stop from 4 m/s costs about 25: with 10 the policy preferred to end on the floor
+        static constexpr T SMOOTHEST = 0;                 // the pilot stops with 0, and braking at 2 g is not calm
         static constexpr int EPISODE_STEP_LIMIT = 400;
     };
     // what the trained detector does to the ideal marks; the numbers are what evaluate_rendered prints for flights in unseen rooms
@@ -139,9 +144,12 @@ namespace rl_tools::racing{
         T hover_start = SPEC::TASK::HOVER_START; // share of episodes that start hovering in front of the box, the rest start mid-lap
         T severity = SPEC::TASK::SENSING_SEVERITY;
         T errors = 0; // scales the model errors of src/stress.h; the tests widen them themselves
+        T draughts = 1; // scales the part of these errors that is moving air
         T speed_limit = SPEC::TASK::SPEED_LIMIT;
         T smoothest = 1; // upper end of the smoothness that is sampled
         T caution = 1; // scales what crashing and losing the position cost
+        const State* finishes = nullptr; // recorded by test_race: complete states at the end of a race, where most episodes of the stop task begin
+        int n_finishes = 0;
         static constexpr TI N_AGENTS = 1;
         static constexpr TI ACTION_DIM = 4;
         static constexpr TI EPISODE_STEP_LIMIT = SPEC::TASK::EPISODE_STEP_LIMIT;
@@ -329,9 +337,10 @@ namespace rl_tools::racing{
     }
     // policy output -> the action the simulator and the filter use
     template <typename TASK, typename VEHICLE, typename DEVICE, typename T>
-    RL_TOOLS_FUNCTION_PLACEMENT void hover_action(DEVICE& device, const T output[4], T heading_rate, T action[4]){
+    RL_TOOLS_FUNCTION_PLACEMENT void hover_action(DEVICE& device, const T output[4], T heading_rate, T action[4], bool full_authority = TASK::FULL_AUTHORITY){
         for(int i = 0; i < 4; i++){
-            action[i] = (i == 0 ? TASK::THROTTLE_AUTHORITY : TASK::RATE_AUTHORITY)*math::clamp(device.math, output[i], (T)-1, (T)1);
+            const T authority = i == 0 ? TASK::THROTTLE_AUTHORITY : TASK::RATE_AUTHORITY, limit = full_authority ? 1/authority : (T)1;
+            action[i] = authority*math::clamp(device.math, output[i], -limit, limit);
         }
         action[3] += heading_rate/VEHICLE::MAX_RATE;
     }
@@ -449,12 +458,17 @@ namespace rl_tools{
         p.focal_scale = 1 + uniform((T)0.015);
         p.latency = SPEC::LATENCY_TICKS + uniform(SPEC::VEHICLE::LATENCY_SPREAD);
         p.disturbance = {};
-        p.smoothness = random::uniform_real_distribution(device.random, (T)0, env.smoothest, rng);
+        T smoothest_of_task = 1;
+        if constexpr(TASK::HOVER){
+            smoothest_of_task = TASK::SMOOTHEST;
+        }
+        p.smoothness = random::uniform_real_distribution(device.random, (T)0, env.smoothest*smoothest_of_task, rng);
         {
             T level[stress::FACTORS];
             for(int i = 0; i < stress::FACTORS; i++){
                 level[i] = env.errors*env.caution*random::uniform_real_distribution(device.random, TASK::EASIEST_ERRORS, TASK::HARDEST_ERRORS, rng);
             }
+            level[stress::WIND] *= env.draughts;
             stress::widen<SPEC>(device, p, level, rng);
         }
     }
@@ -529,6 +543,17 @@ namespace rl_tools{
         if constexpr(SPEC::TASK::HOVER){
             using TASK = typename SPEC::TASK;
             const T kind = uniform(0, 1);
+            if(env.n_finishes > 0 && uniform(0, 1) < TASK::STOP_START){
+                const int finish = uniform(0, env.n_finishes);
+                state = env.finishes[finish < env.n_finishes ? finish : env.n_finishes - 1];
+                state.nearest = clearance<COURSE>(device, p.actual, state.vehicle.body.position);
+                state.airborne = true;
+                state.crashed = false;
+                state.path = -1000; // stays at the start
+                state.heading = COURSE::start(3);
+                stop_reference<SPEC>(device, state);
+                return;
+            }
             if(uniform(0, 1) < TASK::STOP_START){ // what test_race shows at 1.0 to 1.5 m/s, and some more on all sides
                 position[0] = uniform(-0.68, -0.34);
                 position[1] = uniform(0.32, 0.64);
@@ -824,7 +849,8 @@ namespace rl_tools{
             }
             for(int i = 0; i < 4; i++){
                 const T difference = next.actions[0][i] - next.actions[1][i];
-                const T excess = math::max(device.math, math::abs(device.math, get(action, 0, i)) - 1, (T)0);
+                const T limit = TASK::FULL_AUTHORITY ? 1/(i == 0 ? TASK::THROTTLE_AUTHORITY : TASK::RATE_AUTHORITY) : (T)1;
+                const T excess = math::max(device.math, math::abs(device.math, get(action, 0, i)) - limit, (T)0);
                 change += difference*difference + (T)0.1*excess*excess;
             }
             T acceleration = 0;

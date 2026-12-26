@@ -1,6 +1,6 @@
 """Trains a race policy in stages of rising speed: several seeds per stage, the best one is where the next stage starts.
 
-python3 tools/train_race.py build-directory output-directory flight-directory [--preset robust|measured] [--from policy.tar] [--stages speed:errors,...] [--seeds N]
+python3 tools/train_race.py build-directory output-directory flight-directory [--preset robust|measured] [--from policy.tar] [--stages speed:errors[:draughts],...] [--seeds N]
 
 flight-directory: where hover.tar and stop.tar are, for example data/drone-racing/final/10. Without --from the first stage starts from scratch, which only works at 1.0:0.5.
 Every candidate flies test_race with aircraft of its own preset. The best has the smallest lap time*(1 + 4*share of failed flights) with all model errors at 50 and 75 %: how close the real aircraft comes to the gates lies between these two.
@@ -24,7 +24,7 @@ def score(directory):
     return lap*(1 + 4*failed), lap, *(rows[k][0] for k in ("training", "all at 50 %", "all at 75 %", "wind"))
 best = a.start
 for stage in a.stages.split(","):
-    speed, errors = stage.split(":")
+    speed, errors, draughts = (stage + ":1").split(":")[:3]
     running = []
     for seed in range(1, a.seeds + 1):
         directory = f"{a.output}/{speed}/{seed}"
@@ -32,7 +32,7 @@ for stage in a.stages.split(","):
         for name in ("hover.tar", "stop.tar"):
             shutil.copy(f"{a.flight}/{name}", directory)
         log = open(f"{directory}/log", "w")
-        running.append((directory, subprocess.Popen([f"{a.build}/train_policy{suffix}", directory, str(seed)] + ([best] if best else []) + ["--speed", speed, "--errors", errors], stdout=log, stderr=log)))
+        running.append((directory, subprocess.Popen([f"{a.build}/train_policy{suffix}", directory, str(seed)] + ([best] if best else []) + ["--speed", speed, "--errors", errors, "--draughts", draughts], stdout=log, stderr=log)))
     for directory, process in running:
         if process.wait() != 0:
             raise SystemExit(f"training failed: {directory}/log")

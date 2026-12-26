@@ -22,6 +22,8 @@ namespace preset{
         entry = entry.substr(0, entry.find('/'));
         return entry == "actor" ? "robust" : entry.substr(std::string("actor-").size());
     }
+    // group of a stop policy whose outputs reach the whole action range (StopTask::FULL_AUTHORITY); those up to final/12 have the limits of the hover
+    constexpr const char* FULL_AUTHORITY = "full";
     // The filter uses the model of the aircraft as well, so every preset has its own build of the programs that fly: fly and fly-NAME. Continues in the one that belongs to the policy.
     inline void follow(char** argv, const std::string& path){
         const std::string wanted = of(path), own = config::VEHICLE::NAME;
@@ -39,11 +41,11 @@ namespace preset{
 }
 namespace rl_tools{
     template <typename OBSERVATION = config::ENVIRONMENT::Observation, typename DEVICE, typename ACTOR>
-    void save_actor(DEVICE& device, ACTOR& policy, const std::string& path){
+    void save_actor(DEVICE& device, ACTOR& policy, const std::string& path, const std::string& name = config::VEHICLE::NAME){
         actor::FORWARD<1, true, OBSERVATION> stored;
         malloc(device, stored);
         copy(device, device, policy, stored);
-        save_model(device, stored, preset::group(config::VEHICLE::NAME), path);
+        save_model(device, stored, preset::group(name), path);
         free(device, stored);
     }
     template <typename OBSERVATION = config::ENVIRONMENT::Observation, typename DEVICE, typename ACTOR>
@@ -53,5 +55,19 @@ namespace rl_tools{
         load_model(device, stored, preset::group(preset::of(path)), path);
         copy(device, device, stored, policy);
         free(device, stored);
+    }
+    // the race policy with hover.tar and, if there is one, stop.tar next to it
+    template <typename DEVICE, typename PILOT>
+    void load_policies(DEVICE& device, PILOT& p, const std::string& path){
+        const auto directory = std::filesystem::path(path).parent_path();
+        load_actor(device, p.policy, path);
+        load_actor<config::HOVER_ENVIRONMENT::Observation>(device, p.hover_policy, (directory/"hover.tar").string());
+        p.learned_hover = true;
+        const std::string stop = (directory/"stop.tar").string();
+        p.learned_stop = std::filesystem::exists(stop);
+        if(p.learned_stop){
+            load_actor<config::HOVER_ENVIRONMENT::Observation>(device, p.stop_policy, stop);
+            p.stop_with_full_authority = preset::of(stop) == preset::FULL_AUTHORITY;
+        }
     }
 }

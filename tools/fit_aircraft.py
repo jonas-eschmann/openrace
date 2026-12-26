@@ -1,8 +1,9 @@
 """Fits the aircraft model of src/presets.h to recorded flights.
 
-python3 tools/fit_aircraft.py layout.txt flight-directory...      (needs numpy)
+python3 tools/fit_aircraft.py layout.txt flight-directory[@ms]...      (needs numpy)
 
 Every piece of half a second of the race starts from a free state; the recorded commands then have to explain where the marks appear in the pictures. The position filter is only used for a first guess and for which mark is which, because its estimate already leans on the present model.
+@ms: the VIDEO_DELAY of the preset the flight was flown with, which is contained in its log: 20 (robust, the default) or 12 (measured).
 Prints the parameters fitted to all flights, to each flight alone (their spread is what the ranges of a preset have to cover), and how well the parameters fitted to the other flights predict each flight.
 """
 import csv, sys
@@ -39,7 +40,9 @@ def marks(path):
         points.append(np.array([x, y, z]) + local@(Rz@Ry@Rx).T)
     return np.concatenate(points)
 
-def pieces(directory):
+def pieces(flight):
+    directory, _, video_delay = flight.partition("@")
+    video_delay = float(video_delay or 20)/1000
     rows = [r for r in csv.DictReader(open(directory + "/flight.csv"))]
     g = lambda k, R=rows: np.array([float(r[k]) for r in R])
     t, age, phase = g("t"), g("video_age"), np.array([r["phase"] for r in rows])
@@ -58,7 +61,7 @@ def pieces(directory):
         for j in np.where((ut > t[k] + 0.03) & (ut < t[k] + 0.03 + SECONDS))[0]:
             row = np.argmin(abs(t - ut[j])) # the rows of a tick carry the same time in both files up to the print
             for u, v, std, mark in seen.get(updates[j]["t"], []):
-                observed.append((t[row] - age[row] + 0.020 - t[k], u, v, std, mark)) # arrival of the picture after the beginning
+                observed.append((t[row] - age[row] + video_delay - t[k], u, v, std, mark)) # arrival of the picture after the beginning
         j = np.argmin(abs(ut - 0.04 - t[k]))
         if len(observed) < 60 or phase[k + n + 5] != "race":
             continue
@@ -161,6 +164,8 @@ if __name__ == "__main__":
     for j, name in enumerate(NAMES):
         print("%-20s %8.2f %8.2f %8.2f   %s" % (name, START[j], everything.theta[j], everything.std[j], " ".join("%7.2f" % a.theta[j] for a in alone)))
     print("mark error in units of its noise: %.3f before, %.3f fitted (%d pieces, %d marks)" % (before, everything.rms, len(everything.x), len(everything.owner)))
+    if len(flights) < 2:
+        raise SystemExit
     print("\nper flight, parameters from the other flights only")
     for k, (d, f) in enumerate(flights):
         others = Fit([p for i, (_, g) in enumerate(flights) for p in g if i != k], points).solve(everything.theta).theta

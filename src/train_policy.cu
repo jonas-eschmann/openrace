@@ -65,7 +65,9 @@ double seconds_since(const std::chrono::steady_clock::time_point& start){
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
-T speed_limit = TRAINED_TASK::SPEED_LIMIT, errors = 1; // --speed, --errors
+T speed_limit = TRAINED_TASK::SPEED_LIMIT, errors = 1, draughts = 1; // --speed, --errors, --draughts
+std::vector<TRAINED::State> finishes; // --finishes
+TRAINED::State* finishes_gpu = nullptr;
 void configure(BATCH& batch, T hover_start, T severity, T caution = 1, T smoothest = 1){
     std::vector<TRAINED> environments(N_ENVIRONMENTS);
     for(auto& environment: environments){
@@ -73,6 +75,9 @@ void configure(BATCH& batch, T hover_start, T severity, T caution = 1, T smoothe
         environment.severity = severity;
         environment.errors = errors;
         environment.speed_limit = speed_limit;
+        environment.draughts = draughts;
+        environment.finishes = finishes_gpu;
+        environment.n_finishes = finishes.size();
         environment.caution = caution;
         environment.smoothest = smoothest;
     }
@@ -197,12 +202,26 @@ int main(int argc, char** argv){
         else if(option == "--errors"){ // of the race: the hardest level of src/stress.h
             errors = std::stof(argv[argc - 1])/TRAINED_TASK::HARDEST_ERRORS;
         }
+        else if(option == "--draughts"){ // share of these errors that draughts reach
+            draughts = std::stof(argv[argc - 1]);
+        }
+        else if(option == "--finishes"){ // of the stop: written by test_race
+            std::ifstream file(argv[argc - 1], std::ios::binary | std::ios::ate);
+            const size_t bytes = file ? (size_t)file.tellg() : 0;
+            if(bytes == 0 || bytes % sizeof(TRAINED::State) != 0){
+                std::cerr << "No finishes in " << argv[argc - 1] << "\n";
+                return 2;
+            }
+            finishes.resize(bytes/sizeof(TRAINED::State));
+            file.seekg(0);
+            file.read((char*)finishes.data(), bytes);
+        }
         else{
             break;
         }
     }
     if(argc < 3 || argc > 4){
-        std::cerr << "Usage: " << argv[0] << " output-directory seed [warm-start.tar] [--speed m/s] [--errors level]\n";
+        std::cerr << "Usage: " << argv[0] << " output-directory seed [warm-start.tar] [--speed m/s] [--errors level] [--draughts share] [--finishes file]\n";
         return 2;
     }
     const std::string output = argv[1];
@@ -219,6 +238,10 @@ int main(int argc, char** argv){
     init(device, rng, seed);
     malloc(device_gpu, rng_gpu);
     init(device_gpu, rng_gpu, seed);
+    if(!finishes.empty()){
+        cudaMalloc(&finishes_gpu, finishes.size()*sizeof(TRAINED::State));
+        cudaMemcpy(finishes_gpu, finishes.data(), finishes.size()*sizeof(TRAINED::State), cudaMemcpyHostToDevice);
+    }
     BATCH environment;
     malloc(device_gpu, environment);
     init(device_gpu, environment);
@@ -303,7 +326,11 @@ int main(int argc, char** argv){
     }
     cudaDeviceSynchronize();
     copy(device_gpu, device, ppo.actor, ppo_cpu.actor);
+#if defined(TRAIN_STOP)
+    save_actor<TRAINED::Observation>(device, ppo_cpu.actor, output + NAME, preset::FULL_AUTHORITY);
+#else
     save_actor<TRAINED::Observation>(device, ppo_cpu.actor, output + NAME);
+#endif
     const double training_seconds = seconds_since(start);
     std::cout << "training took " << training_seconds << " s for " << ITERATIONS*DATASET_SPEC::STEPS_TOTAL << " steps" << std::endl;
     metra::log("drone-racing/policy/training-seconds", training_seconds);

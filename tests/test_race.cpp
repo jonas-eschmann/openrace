@@ -13,12 +13,14 @@
 #include <thread>
 #include <vector>
 
-// test_race policy.tar [flights] [laps] [seed] [robust|measured]: the last one is the preset the simulated aircraft come from; take-off, race and landing of the ground-station code with the model errors of src/stress.h
+// test_race policy.tar [flights] [laps] [seed] [robust|measured] [finishes]: robust or measured is the preset the simulated aircraft come from, finishes a file for the states at the end of the races (train_stop --finishes); take-off, race and landing of the ground-station code with the model errors of src/stress.h
 using namespace config;
 struct Flight{
     std::string end = "timeout";
     T race_seconds = 0, top_speed = 0, mean_speed = 0, clearance = 1, estimate_error = 0;
     int passed = 0;
+    bool finished = false;
+    AIRCRAFT::State finish;
 };
 template <typename DEVICE, typename RNG>
 Flight fly(DEVICE& device, pilot::Pilot& p, stress::Scenario& s, int laps, RNG& rng){
@@ -44,6 +46,13 @@ Flight fly(DEVICE& device, pilot::Pilot& p, stress::Scenario& s, int laps, RNG& 
         racing::Detection<T> detections[COURSE::MARKS + DETECTOR::MAX_OUTLIERS];
         const int n = sense(device, s.environment, s.parameters, state, detections, rng);
         const bool armed = step(device, p, detections, n, true, command, rng);
+        if(phase == pilot::Phase::RACE && p.phase == pilot::Phase::RETURN){
+            result.finished = true;
+            result.finish = state;
+            result.finish.estimator = p.tracker.estimator;
+            result.finish.estimate = p.tracker.estimate;
+            std::copy(&p.tracker.actions[0][0], &p.tracker.actions[0][0] + 4*ENVIRONMENT_SPEC::HISTORY, &result.finish.actions[0][0]);
+        }
         if(p.phase == pilot::Phase::RACE){
             racing_ticks++;
             const T speed = racing::norm(device, body.linear_velocity);
@@ -64,7 +73,7 @@ Flight fly(DEVICE& device, pilot::Pilot& p, stress::Scenario& s, int laps, RNG& 
             break;
         }
         if(stand.airborne && !armed){
-            result.end = phase == pilot::Phase::LAND ? "landed" : std::string("cut in ") + pilot::NAMES[(int)phase];
+            result.end = phase == pilot::Phase::LAND ? (body.position[2] < (T)0.12 ? "landed" : "cut above the floor") : std::string("cut in ") + pilot::NAMES[(int)phase];
             break;
         }
     }
@@ -76,7 +85,7 @@ Flight fly(DEVICE& device, pilot::Pilot& p, stress::Scenario& s, int laps, RNG& 
 int main(int argc, char** argv){
     using namespace rl_tools;
     if(argc < 2){
-        std::fprintf(stderr, "Usage: %s policy.tar [flights] [laps] [seed] [robust|measured]\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s policy.tar [flights] [laps] [seed] [robust|measured] [finishes]\n", argv[0]);
         return 2;
     }
     preset::follow(argv, argv[1]);
@@ -85,6 +94,10 @@ int main(int argc, char** argv){
     if(aircraft != "robust" && aircraft != "measured"){
         std::fprintf(stderr, "unknown aircraft %s\n", aircraft.c_str());
         return 2;
+    }
+    std::ofstream finishes;
+    if(argc > 6){
+        finishes.open(argv[6], std::ios::binary);
     }
     int failures = 0;
     std::printf("%-14s %7s %8s %8s %8s %8s %9s  %s\n", "model errors", "failed", "lap", "mean", "top", "estimate", "clearance", "ends");
@@ -110,14 +123,7 @@ int main(int argc, char** argv){
                 init(device);
                 pilot::Pilot p;
                 malloc(device, p);
-                load_actor(device, p.policy, argv[1]);
-                load_actor<HOVER_ENVIRONMENT::Observation>(device, p.hover_policy, (std::filesystem::path(argv[1]).parent_path()/"hover.tar").string());
-                p.learned_hover = true;
-                const auto stop = std::filesystem::path(argv[1]).parent_path()/"stop.tar";
-                p.learned_stop = std::filesystem::exists(stop);
-                if(p.learned_stop){
-                    load_actor<HOVER_ENVIRONMENT::Observation>(device, p.stop_policy, stop.string());
-                }
+                load_policies(device, p, argv[1]);
                 p.smoothness = 0.25;
                 for(int flight = thread_i; flight < flights; flight += n_threads){
                     init(device, rng, first + flight);
@@ -136,6 +142,9 @@ int main(int argc, char** argv){
         double seconds = 0, mean = 0, top = 0, estimate = 0;
         for(const auto& r: results){
             ends[r.end]++;
+            if(r.finished && finishes.is_open()){
+                finishes.write((const char*)&r.finish, sizeof(r.finish));
+            }
             if(r.end == "landed"){
                 seconds += r.race_seconds;
                 mean += r.mean_speed;

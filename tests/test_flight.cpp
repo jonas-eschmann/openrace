@@ -50,14 +50,7 @@ int main(int argc, char** argv){
     const int flights = argc > 2 ? std::atoi(argv[2]) : 40, laps = 5;
     pilot::Pilot p;
     malloc(device, p);
-    load_actor(device, p.policy, argv[1]);
-    load_actor<HOVER_ENVIRONMENT::Observation>(device, p.hover_policy, (std::filesystem::path(argv[1]).parent_path()/"hover.tar").string());
-    p.learned_hover = true;
-    const auto stop = std::filesystem::path(argv[1]).parent_path()/"stop.tar";
-    p.learned_stop = std::filesystem::exists(stop);
-    if(p.learned_stop){
-        load_actor<HOVER_ENVIRONMENT::Observation>(device, p.stop_policy, stop.string());
-    }
+    load_policies(device, p, argv[1]);
     AIRCRAFT environment;
     environment.hover_start = 1;
     environment.severity = 1;

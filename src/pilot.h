@@ -16,6 +16,7 @@ namespace pilot{
     constexpr int MAX_TICKS_WITHOUT_MARKS = 60;
     constexpr int SETTLED_TICKS = 60;
     constexpr int STOP_TICKS = 50;
+    constexpr T LANDING_LAG = 0.08, LANDING_SECONDS = 8; // m, s after which it no longer waits
     constexpr T STOPPED_SPEED = 0.35; // m/s
     constexpr T FLOOR_TOLERANCE = 0.08;
     constexpr int MAX_MISFITS = 30; // frames on the floor with an implausible match until the search starts again
@@ -45,6 +46,7 @@ namespace pilot{
         bool manual = false;
         T sticks[4] = {0, 0, 0, 0}; // commands of the person
         bool learned_stop = false;  // use stop_policy instead of the position controller after the race
+        bool stop_with_full_authority = false; // trained that way, see StopTask
         bool stopped = false;       // after the race: slow enough for hover_policy
         HOVER_ACTOR hover_policy, stop_policy;
         HOVER_ACTOR::Buffer<> hover_buffer;
@@ -155,7 +157,7 @@ namespace rl_tools{
         for(TI i = 0; i < 4; i++){
             output[i] = get(device, p.action, 0, 0, i);
         }
-        racing::hover_action<HOVER_SPEC::TASK, VEHICLE>(device, output, s.heading_rate, action);
+        racing::hover_action<HOVER_SPEC::TASK, VEHICLE>(device, output, s.heading_rate, action, stopping && p.stop_with_full_authority);
         racing::action_to_command<VEHICLE>(device, action, command);
     }
     // One 100 Hz tick. n_detections < 0: no frame was due. Returns whether the aircraft shall stay armed.
@@ -324,7 +326,9 @@ namespace rl_tools{
                 break;
             }
             case Phase::LAND:
-                p.reference[2] -= pilot::DESCENT*ENVIRONMENT_SPEC::DT;
+                if(m.position[2] - p.reference[2] < pilot::LANDING_LAG || p.ticks*ENVIRONMENT_SPEC::DT > pilot::LANDING_SECONDS){ // waits for an aircraft that lags behind: the motors stop when the reference is on the floor
+                    p.reference[2] -= pilot::DESCENT*ENVIRONMENT_SPEC::DT;
+                }
                 hold_position(device, m, p.reference, p.integral, box_yaw, -pilot::DESCENT, (T)3, (T)4, (T)2, command);
                 if(p.reference[2] < pilot::GROUND_HEIGHT - (T)0.03 || m.position[2] < pilot::GROUND_HEIGHT + (T)0.02){
                     command[0] = command[1] = command[2] = command[3] = 0;
