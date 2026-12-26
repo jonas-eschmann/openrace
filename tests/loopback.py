@@ -2,7 +2,7 @@
 
 python3 tests/loopback.py build-directory policy.tar detector.tar output-directory [room] [seed] [laps] [errors] [smoothness] [crossings] [pace] [aircraft]
 
-laps 0 hovers until the video ends; laps "manual" makes a hop with the sticks of a simulated radio (--manual), laps "unplug" disconnects that radio in the air, "test" hops with --test-inputs; errors 0 to 1 widens the model errors as in src/stress.h; aircraft is the preset the simulated one comes from, robust or measured
+laps 0 hovers until the video ends; laps "manual" makes a hop with the sticks of a simulated radio (--manual), laps "unplug" disconnects that radio in the air, "test" hops with --test-inputs; errors 0 to 1 widens the model errors as in src/stress.h; aircraft is the preset the simulated one comes from, robust, measured or rotor
 """
 import os, subprocess, sys, threading, time
 

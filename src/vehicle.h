@@ -39,6 +39,7 @@ namespace rl_tools::racing{
         rl::environments::l2f::parameters::Dynamics<T, TI, 4> dynamics;
         T rate_p[3], rate_d[3];
         T drag[3];
+        T drag_power; // see rotor_drag
         T charge;
         T sag;
         T command_delay;
@@ -92,12 +93,19 @@ namespace rl_tools::racing{
         for(int axis = 0; axis < 3; axis++){
             p.drag[axis] = VEHICLE::drag(axis)*drag*d.mass;
         }
+        p.drag_power = VEHICLE::DRAG_POWER;
         p.charge = 1 - randomization*random::uniform_real_distribution(device.random, (T)0, VEHICLE::CHARGE_LESS, rng);
         p.sag = VEHICLE::SAG*spread(VEHICLE::SAG_SPREAD);
         p.command_delay = VEHICLE::COMMAND_DELAY + randomization*random::uniform_real_distribution(device.random, -VEHICLE::DELAY_LESS, VEHICLE::DELAY_MORE, rng);
         p.throttle_delay = VEHICLE::THROTTLE_DELAY_TICKS*(T)0.01 + randomization*random::uniform_real_distribution(device.random, (T)0, (T)0.010, rng);
     }
 
+    // The ducts and propellers brake the air that they take in, so drag grows with the motor speed. Factor on the drag at hover for a thrust acceleration; power 0: the same at any thrust, 1: proportional to the motor speed
+    template <typename DEVICE, typename T>
+    RL_TOOLS_FUNCTION_PLACEMENT T rotor_drag(DEVICE& device, T power, T thrust_acceleration){
+        constexpr T HOVER = 9.81;
+        return 1 + power*(math::sqrt(device.math, math::max(device.math, thrust_acceleration, (T)0)/HOVER) - 1);
+    }
     // collective acceleration of the nominal vehicle with settled motors for a throttle command in [0, 1]
     template <typename VEHICLE, typename DEVICE, typename T>
     RL_TOOLS_FUNCTION_PLACEMENT T nominal_acceleration(DEVICE& device, T throttle){
@@ -170,11 +178,18 @@ namespace rl_tools::racing{
         for(int i = 0; i < 4; i++){
             motors[i] *= speed_factor;
         }
-        T R[9], v_body[3];
+        T R[9], v_body[3], drag = 1;
+        if(p.drag_power != 0){
+            T thrust = 0;
+            for(int i = 0; i < 4; i++){
+                thrust += state.body.rpm[i]*(p.dynamics.rotor_thrust_coefficients[i][1] + state.body.rpm[i]*p.dynamics.rotor_thrust_coefficients[i][2]);
+            }
+            drag = rotor_drag(device, p.drag_power, thrust/p.dynamics.mass);
+        }
         quaternion_to_matrix(state.body.orientation, R);
         rotate_inverse(R, state.body.linear_velocity, v_body);
         for(int axis = 0; axis < 3; axis++){
-            v_body[axis] *= -p.drag[axis];
+            v_body[axis] *= -p.drag[axis]*drag;
             state.previous_rate[axis] = state.body.angular_velocity[axis];
         }
         rotate(R, v_body, state.body.force);

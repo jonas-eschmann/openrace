@@ -48,7 +48,7 @@ target_compile_definitions(train_stop PRIVATE TRAIN_STOP)
 target_link_libraries(train_stop PRIVATE RLtools::RLtools)
 set_target_properties(train_stop PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
 
-set(PRESETS Measured) # names in src/presets.h besides Robust
+set(PRESETS Measured Rotor) # names in src/presets.h besides Robust
 enable_testing()
 add_executable(test_simulator tests/test_simulator.cpp)
 target_link_libraries(test_simulator PRIVATE RLtools::RLtools)

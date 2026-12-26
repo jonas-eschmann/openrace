@@ -1,10 +1,11 @@
 #pragma once
 #include "vehicle.h"
+#include <string>
 
 // What we believe about the aircraft: the model that the filter and the simulator share, and how far the real aircraft may be from it while a policy trains.
 // Each preset lists only what it changes with respect to the one it derives from, and the flights that justify it: read from top to bottom, this file is the history of the model since the first reliable laps.
 // - A policy file carries the name of the preset it was trained with (src/checkpoint.h) and only flies with it. Hover and stop policies stay on Robust.
-// - test_race and tests/loopback.py fly aircraft of either preset, whatever the preset of the policy: measured tells how it does on this aircraft, robust what it costs if the measurement is wrong.
+// - test_race and tests/loopback.py fly aircraft of any preset, whatever the preset of the policy: the newest tells how it does on this aircraft, robust what it costs if the measurements are wrong.
 // - What depends on the day or the room (draughts, detector faults, gate positions, camera angle) is not part of a preset: src/environment.h and src/stress.h.
 namespace rl_tools::racing::presets{
     // Flew everything from the first crossing to three laps at 2.3 m/s (final/7 to final/10).
@@ -21,6 +22,7 @@ namespace rl_tools::racing::presets{
             constexpr T VALUES[] = {0.9, 0.9, 0.4};
             return VALUES[i];
         }   // 1/s, body frame, linear rotor drag
+        static constexpr T DRAG_POWER = 0;                 // how much of it grows with the motor speed, see rotor_drag in src/vehicle.h; 0: the same at any thrust
         static constexpr T SAG = 0.17;                     // relative voltage loss at full load
         RL_TOOLS_FUNCTION_PLACEMENT static constexpr T rate_p(int i){
             constexpr T VALUES[] = {240, 240, 120};
@@ -59,4 +61,33 @@ namespace rl_tools::racing::presets{
         static constexpr T DELAY_LESS = 0.005, DELAY_MORE = 0.005, DELAY_WIDEST = 0;
         static constexpr T LATENCY_WIDEST = 0;
     };
+    // Flights at 2.7 to 3 m/s (final/12 to final/14) had up to 1.8 1/s of drag. Fitted together, 9 flights from final/8 to final/14 show that it follows the motor speed and not the speed through the air.
+    // One set of numbers then explains each of them within 5 to 8 %; with constant drag they are off by -25 to +16 %.
+    template <typename T>
+    struct Rotor: Measured<T>{
+        static constexpr const char* NAME = "rotor";
+        RL_TOOLS_FUNCTION_PLACEMENT static constexpr T drag(int i){
+            constexpr T VALUES[] = {1.25, 1.25, 0.4};
+            return VALUES[i];
+        }   // at hover thrust
+        static constexpr T DRAG_POWER = 0.63;
+        static constexpr T DRAG_SPREAD = 0.2;
+    };
+    // calls f with the preset of this name; false if there is none
+    template <typename T, typename F>
+    bool with(const std::string& name, F&& f){
+        if(name == Robust<T>::NAME){
+            f(Robust<T>{});
+        }
+        else if(name == Measured<T>::NAME){
+            f(Measured<T>{});
+        }
+        else if(name == Rotor<T>::NAME){
+            f(Rotor<T>{});
+        }
+        else{
+            return false;
+        }
+        return true;
+    }
 }

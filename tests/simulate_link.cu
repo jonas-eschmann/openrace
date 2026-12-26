@@ -25,7 +25,7 @@ constexpr T HALF_SHUTTER = 0.7; // ticks
 int main(int argc, char** argv){
     using namespace rl_tools;
     if(argc < 5 || argc > 7){
-        std::cerr << "Usage: " << argv[0] << " radio-link-path room seed seconds [errors] [robust|measured] | fly ...\n";
+        std::cerr << "Usage: " << argv[0] << " radio-link-path room seed seconds [errors] [robust|measured|rotor] | fly ...\n";
         return 2;
     }
     const std::string link = argv[1];
@@ -79,11 +79,9 @@ int main(int argc, char** argv){
         parameters = {p.vehicle, p.actual, p.surveyed, p.mount, p.focal_scale, p.latency, p.disturbance, p.smoothness};
         video_delay = SAMPLED::VIDEO_DELAY;
     };
-    if(argc == 7 && std::string(argv[6]) == "measured"){
-        sample_aircraft(racing::presets::Measured<T>{});
-    }
-    else{
-        sample_aircraft(racing::presets::Robust<T>{});
+    if(!racing::presets::with<T>(argc == 7 ? argv[6] : "robust", sample_aircraft)){
+        std::cerr << "unknown aircraft " << argv[6] << "\n";
+        return 1;
     }
     racing::save_layout(parameters.surveyed, link + "-layout.txt");
     sample_initial_state(device, environment, parameters, s, rng);

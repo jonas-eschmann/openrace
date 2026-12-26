@@ -89,10 +89,15 @@ namespace rl_tools::racing{
                 angle[i] += m.rate[i]*h;
             }
         }
-        for(int i = 0; i < 3; i++){
-            a_body[i] = -VEHICLE::drag(i)*v_body[i];
+        const T thrust = m.thrust_scale*(previous + m.acceleration)/2;
+        T drag = 1;
+        if constexpr(VEHICLE::DRAG_POWER != 0){
+            drag = rotor_drag(device, VEHICLE::DRAG_POWER, thrust);
         }
-        a_body[2] += m.thrust_scale*(previous + m.acceleration)/2;
+        for(int i = 0; i < 3; i++){
+            a_body[i] = -VEHICLE::drag(i)*drag*v_body[i];
+        }
+        a_body[2] += thrust;
         T half[3] = {angle[0]/2, angle[1]/2, angle[2]/2};
         T middle[4] = {m.orientation[0], m.orientation[1], m.orientation[2], m.orientation[3]};
         integrate_rotation(device, middle, half);

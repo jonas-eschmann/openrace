@@ -87,7 +87,8 @@ double seconds_since(const std::chrono::steady_clock::time_point& start){
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
-T speed_limit = TRAINED_TASK::SPEED_LIMIT, errors = 1, draughts = 1; // --speed, --errors, --draughts
+T speed_limit = TRAINED_TASK::SPEED_LIMIT, errors = 1, draughts = 1, crash = 1; // --speed, --errors, --draughts, --crash
+TI iterations = ITERATIONS; // --iterations
 std::vector<TRAINED::State> finishes; // --finishes
 TRAINED::State* finishes_gpu = nullptr;
 void configure(BATCH& batch, T hover_start, T severity, T caution = 1, T smoothest = 1){
@@ -98,6 +99,7 @@ void configure(BATCH& batch, T hover_start, T severity, T caution = 1, T smoothe
         environment.errors = errors;
         environment.speed_limit = speed_limit;
         environment.draughts = draughts;
+        environment.crash = crash;
         environment.finishes = finishes_gpu;
         environment.n_finishes = finishes.size();
         environment.caution = caution;
@@ -235,6 +237,12 @@ int main(int argc, char** argv){
         else if(option == "--draughts"){ // share of these errors that draughts reach
             draughts = std::stof(argv[argc - 1]);
         }
+        else if(option == "--crash"){ // of the race: how many times TASK::CRASH a crash costs
+            crash = std::stof(argv[argc - 1]);
+        }
+        else if(option == "--iterations"){
+            iterations = std::stoul(argv[argc - 1]);
+        }
         else if(option == "--finishes"){ // of the stop: written by test_race
             std::ifstream file(argv[argc - 1], std::ios::binary | std::ios::ate);
             const size_t bytes = file ? (size_t)file.tellg() : 0;
@@ -251,7 +259,7 @@ int main(int argc, char** argv){
         }
     }
     if(argc < 3 || argc > 4){
-        std::cerr << "Usage: " << argv[0] << " output-directory seed [warm-start.tar] [--speed m/s] [--errors level] [--draughts share] [--finishes file]\n";
+        std::cerr << "Usage: " << argv[0] << " output-directory seed [warm-start.tar] [--speed m/s] [--errors level] [--draughts share] [--crash factor] [--iterations n] [--finishes file]\n";
         return 2;
     }
     const std::string output = argv[1];
@@ -319,8 +327,8 @@ int main(int argc, char** argv){
     malloc(device, host_states);
     std::ofstream curve(output + CURVE);
     curve << "iteration,seconds,reward,crashes_per_second,passed,estimate_error\n";
-    for(TI iteration = 0; iteration < ITERATIONS; iteration++){
-        const T remaining = 1 - (T)iteration/ITERATIONS;
+    for(TI iteration = 0; iteration < iterations; iteration++){
+        const T remaining = 1 - (T)iteration/iterations;
         if(argc == 3 && iteration <= SMOOTHING_END && iteration % 10 == 0){ // under full difficulty from the start, hovering is the best the policy finds
             const T difficulty = std::min((T)1, (T)iteration/CURRICULUM), smoothest = std::clamp(((T)iteration - CURRICULUM)/(T)(SMOOTHING_END - CURRICULUM), (T)0, (T)1); // costs of motion from the start teach it to stay on the floor
             configure(environment, TRAINED_TASK::HOVER_START, TRAINED_TASK::SENSING_SEVERITY*(EASIEST_SEVERITY + (1 - EASIEST_SEVERITY)*difficulty), EASIEST_CAUTION + (1 - EASIEST_CAUTION)*difficulty, smoothest);
@@ -368,7 +376,7 @@ int main(int argc, char** argv){
     save_actor<TRAINED::Observation>(device, ppo_cpu.actor, output + NAME);
 #endif
     const double training_seconds = seconds_since(start);
-    std::cout << "training took " << training_seconds << " s for " << ITERATIONS*DATASET_SPEC::STEPS_TOTAL << " steps" << std::endl;
+    std::cout << "training took " << training_seconds << " s for " << iterations*DATASET_SPEC::STEPS_TOTAL << " steps" << std::endl;
     metra::log("drone-racing/policy/training-seconds", training_seconds);
     configure(environment, 1, 1);
     evaluate_policy(device_gpu, device, environment, runner, runner_buffer, ppo.actor, actor_buffers, rng_gpu, output + TRAJECTORIES);

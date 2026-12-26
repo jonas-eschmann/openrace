@@ -3,16 +3,16 @@
 python3 tools/fit_aircraft.py layout.txt flight-directory[@ms]...      (needs numpy)
 
 Every piece of half a second of the race starts from a free state; the recorded commands then have to explain where the marks appear in the pictures. The position filter is only used for a first guess and for which mark is which, because its estimate already leans on the present model.
-@ms: the VIDEO_DELAY of the preset the flight was flown with, which is contained in its log: 20 (robust, the default) or 12 (measured).
+@ms: the VIDEO_DELAY of the preset the flight was flown with, which is contained in its log: 20 (robust, the default) or 12 (measured, rotor).
 Prints the parameters fitted to all flights, to each flight alone (their spread is what the ranges of a preset have to cover), and how well the parameters fitted to the other flights predict each flight.
 """
 import csv, sys
 import numpy as np
 
-NAMES = ["lag up [ms]", "lag down/up", "linear thrust", "drag xy [1/s]", "drag z [1/s]", "rate P roll/pitch", "rate P yaw", "rate D", "delay [ms]", "tilt [deg]"]
-START = np.array([40, 1.5, 0.2, 0.9, 0.4, 240, 120, 1.4, 30, 28.5]) # presets::Robust; delay: command to picture, COMMAND_DELAY + VIDEO_DELAY
-STEP = np.array([1, 0.05, 0.02, 0.05, 0.05, 6, 4, 0.06, 1, 0.1])
-PRIOR = np.array([40, 0.8, 0.4, 2, 2, 200, 100, 1.5, 20, 1.5]) # weak: only what the flights leave open stays near START
+NAMES = ["lag up [ms]", "lag down/up", "linear thrust", "drag xy [1/s]", "drag z [1/s]", "rate P roll/pitch", "rate P yaw", "rate D", "delay [ms]", "tilt [deg]", "drag power"]
+START = np.array([40, 1.5, 0.2, 0.9, 0.4, 240, 120, 1.4, 30, 28.5, 0]) # presets::Robust; delay: command to picture, COMMAND_DELAY + VIDEO_DELAY; drag: at hover thrust, power: DRAG_POWER, how much of it grows with the motor speed
+STEP = np.array([1, 0.05, 0.02, 0.05, 0.05, 6, 4, 0.06, 1, 0.1, 0.1])
+PRIOR = np.array([40, 0.8, 0.4, 2, 2, 200, 100, 1.5, 20, 1.5, 1]) # weak: only what the flights leave open stays near START
 MOTOR_THRUST, MASS, IDLE, SAG, G = 0.44, 0.0272, 0.055, 0.17, 9.81
 MOUNT, FOCAL, SECONDS, SUBSTEPS = np.array([0.022, 0, 0.012]), 130, 0.5, 4
 LOCAL = np.array([0.05]*3 + [0.3]*3 + [0.08]*3 + [1.5]*3 + [3, 0.1]) # position, velocity, attitude, rates, thrust acceleration, thrust scale: uncertainty of the first guess
@@ -69,7 +69,7 @@ def pieces(flight):
     return result
 
 def simulate(theta, x, attitude, command): # theta, x: rows; returns positions and attitudes after every tick
-    lag, ratio, linear, drag, drag_z, p, p_yaw, d, _, _ = theta.T
+    lag, ratio, linear, drag, drag_z, p, p_yaw, d, _, _, power = theta.T
     h = 0.01/SUBSTEPS
     position, velocity, rate, a, scale = x[:, 0:3].copy(), x[:, 3:6].copy(), x[:, 9:12].copy(), x[:, 12].copy(), x[:, 13]
     q, spin = turn(attitude, x[:, 6:9]), np.zeros_like(rate)
@@ -87,7 +87,7 @@ def simulate(theta, x, attitude, command): # theta, x: rows; returns positions a
             spin = spin + (P*(command[:, k, 1:] - rate) - D*spin - spin)*blend
             rate = rate + spin*h
             R = matrix(q)
-            body = -K*np.einsum("nji,nj->ni", R, velocity)
+            body = -K*(1 + power*(np.sqrt(np.maximum(scale*a, 0)/G) - 1))[:, None]*np.einsum("nji,nj->ni", R, velocity)
             body[:, 2] += scale*a
             force = np.einsum("nij,nj->ni", R, body)
             force[:, 2] -= G
