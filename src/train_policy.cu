@@ -32,10 +32,10 @@ using DEVICE_GPU = rlt::devices::DEVICE_FACTORY_CUDA<>;
 using namespace config;
 #ifdef TRAIN_HOVER
 using TRAINED = HOVER_ENVIRONMENT;
-constexpr const char* NAME = "/hover.tar";
+constexpr const char *NAME = "/hover.tar", *CURVE = "/hover-curve.csv", *TRAJECTORIES = "/hover-trajectories.csv";
 #else
 using TRAINED = ENVIRONMENT;
-constexpr const char* NAME = "/policy.tar";
+constexpr const char *NAME = "/policy.tar", *CURVE = "/curve.csv", *TRAJECTORIES = "/trajectories.csv";
 #endif
 using TRAINED_TASK = TRAINED::SPEC::TASK;
 using RNG = typename DEVICE::SPEC::RANDOM::ENGINE<>;
@@ -241,7 +241,7 @@ int main(int argc, char** argv){
     init(device_gpu, runner, environment, rng_gpu);
     HOST_STATES host_states;
     malloc(device, host_states);
-    std::ofstream curve(output + "/curve.csv");
+    std::ofstream curve(output + CURVE);
     curve << "iteration,seconds,reward,crashes_per_second,passed,estimate_error\n";
     for(TI iteration = 0; iteration < ITERATIONS; iteration++){
         const T remaining = 1 - (T)iteration/ITERATIONS;
@@ -289,5 +289,5 @@ int main(int argc, char** argv){
     std::cout << "training took " << training_seconds << " s for " << ITERATIONS*DATASET_SPEC::STEPS_TOTAL << " steps" << std::endl;
     metra::log("drone-racing/policy/training-seconds", training_seconds);
     configure(environment, 1, 1);
-    evaluate_policy(device_gpu, device, environment, runner, runner_buffer, ppo.actor, actor_buffers, rng_gpu, output + "/trajectories.csv");
+    evaluate_policy(device_gpu, device, environment, runner, runner_buffer, ppo.actor, actor_buffers, rng_gpu, output + TRAJECTORIES);
 }

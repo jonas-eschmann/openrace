@@ -8,6 +8,7 @@
 #include "../src/radio.h"
 #include "ground.h"
 #include <cstdio>
+#include <filesystem>
 #include <map>
 #include <string>
 
@@ -49,6 +50,8 @@ int main(int argc, char** argv){
     pilot::Pilot p;
     malloc(device, p);
     load_actor(device, p.policy, argv[1]);
+    load_actor<HOVER_ENVIRONMENT::Observation>(device, p.hover_policy, (std::filesystem::path(argv[1]).parent_path()/"hover.tar").string());
+    p.learned_hover = true;
     ENVIRONMENT environment;
     environment.hover_start = 1;
     environment.severity = 1;

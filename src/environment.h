@@ -30,8 +30,9 @@ namespace rl_tools::racing{
     struct HoverTask: Task<T>{
         static constexpr bool HOVER = true;
         static constexpr T SENSING_SEVERITY = 2;
+        static constexpr T EASIEST_ERRORS = 0.3, HARDEST_ERRORS = 1.1; // range of the level of every factor in src/stress.h
         static constexpr T CRASH = 10;
-        static constexpr T POSITION = 6, POSITION_SCALE = 0.1;  // per second: distance to the reference beyond the scale costs linearly, below it quadratically
+        static constexpr T POSITION = 10, POSITION_SCALE = 0.1;  // per second: distance to the reference beyond the scale costs linearly, below it quadratically
         static constexpr T VELOCITY = 1.0, HEADING = 2.0, RATE = 0.03, CHANGE = 0.15, UNCERTAINTY = 4;
         static constexpr T THROTTLE_AUTHORITY = 0.5, RATE_AUTHORITY = 0.4; // share of the action range of the race policy
         static constexpr T REFERENCE_SPEED = 0.4, INTEGRAL_LIMIT = 0.5;
@@ -381,7 +382,7 @@ namespace rl_tools{
         if constexpr(TASK::HOVER){
             T level[stress::FACTORS];
             for(int i = 0; i < stress::FACTORS; i++){
-                level[i] = env.caution*random::uniform_real_distribution(device.random, (T)0, (T)1, rng);
+                level[i] = env.caution*random::uniform_real_distribution(device.random, TASK::EASIEST_ERRORS, TASK::HARDEST_ERRORS, rng);
             }
             stress::widen<SPEC>(device, p, level, rng);
         }

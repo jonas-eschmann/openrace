@@ -3,7 +3,11 @@
 
 namespace config{
     constexpr TI N_ENVIRONMENTS = 8192, ROLLOUT_STEPS = 32, BATCH_SIZE = N_ENVIRONMENTS;
+#ifdef TRAIN_HOVER
+    constexpr TI ITERATIONS = 2500;
+#else
     constexpr TI ITERATIONS = 1000;
+#endif
     constexpr TI CURRICULUM = 400; // iterations until sensing faults and penalties reach full strength
     constexpr T EASIEST_SEVERITY = 0.4, EASIEST_CAUTION = 0.25;
     constexpr TI CRITIC_WARM_UP = 40; // iterations after a warm start in which only the untrained critic learns

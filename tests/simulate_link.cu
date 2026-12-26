@@ -24,8 +24,8 @@ constexpr T HALF_SHUTTER = 0.7; // ticks
 
 int main(int argc, char** argv){
     using namespace rl_tools;
-    if(argc != 5){
-        std::cerr << "Usage: " << argv[0] << " radio-link-path room seed seconds | fly ...\n";
+    if(argc != 5 && argc != 6){
+        std::cerr << "Usage: " << argv[0] << " radio-link-path room seed seconds [errors] | fly ...\n";
         return 2;
     }
     const std::string link = argv[1];
@@ -64,6 +64,13 @@ int main(int argc, char** argv){
     parameters.actual = rooms->layouts[0];
     parameters.surveyed = rooms->surveys[0];
     racing::save_layout(parameters.surveyed, link + "-layout.txt");
+    if(argc == 6){ // src/stress.h, except what the rendered gates and the real video delay already decide
+        T level[racing::stress::FACTORS];
+        for(int i = 0; i < racing::stress::FACTORS; i++){
+            level[i] = i == racing::stress::SURVEY || i == racing::stress::LATENCY ? 0 : std::stof(argv[5]);
+        }
+        racing::stress::widen<ENVIRONMENT_SPEC>(device, parameters, level, rng);
+    }
     sample_initial_state(device, environment, parameters, s, rng);
     ground::Stand stand;
     ground::place(device, stand, s, COURSE::start(0) + (T)0.03, (T)-0.02, (T)0.05);
@@ -141,6 +148,9 @@ int main(int argc, char** argv){
             break;
         }
         ground::step(device, parameters, stand, s, armed ? command : still);
+        if(stand.airborne){
+            racing::stress::disturb(device, parameters.disturbance, s.disturbance, s.vehicle.body, ENVIRONMENT_SPEC::DT, rng);
+        }
         const auto& body = s.vehicle.body;
         truth << std::chrono::duration<double>(next.time_since_epoch()).count();
         for(T v: {body.position[0], body.position[1], body.position[2], body.orientation[0], body.orientation[1], body.orientation[2], body.orientation[3], body.linear_velocity[0], body.linear_velocity[1], body.linear_velocity[2]}){

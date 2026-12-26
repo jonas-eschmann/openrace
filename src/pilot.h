@@ -3,7 +3,7 @@
 #include "environment.h"
 #include "relocate.h"
 
-// Everything between detections and commands on the ground station, 100 Hz. The learned policy only races; a model-based position controller takes off, hovers and lands.
+// Everything between detections and commands on the ground station, 100 Hz. One learned policy takes off and hovers, another one races; a model-based position controller returns and lands.
 namespace pilot{
     using namespace config;
     namespace racing = rl_tools::racing;
@@ -21,6 +21,7 @@ namespace pilot{
         racing::Trace<T> trace;
         Phase phase;
         int ticks, settled, without_marks, passed, laps;
+        int misfits;                // consecutive frames that the estimate explains badly
         int untrusted, relocations; // ticks since a frame was explained well
         T trusted[3];               // position at that frame
         T reference[3], integral[3]; // the integral removes the drift a camera tilt error causes
@@ -65,7 +66,7 @@ namespace rl_tools{
         nominal_mount<ENVIRONMENT_SPEC>(device, p.mount);
         p.tracker = {};
         p.phase = pilot::Phase::GROUND;
-        p.ticks = p.settled = p.without_marks = p.passed = p.untrusted = p.relocations = 0;
+        p.ticks = p.settled = p.without_marks = p.passed = p.misfits = p.untrusted = p.relocations = 0;
         p.laps = laps;
         auto& e = p.tracker.estimator;
         racing::reset_covariance(e, (T)3);
@@ -155,9 +156,13 @@ namespace rl_tools{
         else{
             track<ENVIRONMENT_SPEC>(device, s, p.layout, p.mount, detections, n_detections, &p.trace);
             p.untrusted++;
-            if(p.phase == Phase::HOVER && n_detections >= 0 && s.marks_used*2 < n_detections && racing::relocate<CAMERA, COURSE>(device, e, p.layout, p.mount, detections, n_detections, s.marks_used, p.trusted, p.untrusted*ENVIRONMENT_SPEC::DT)){
+            if(n_detections >= 0){
+                p.misfits = s.marks_used*2 < n_detections ? p.misfits + 1 : 0;
+            }
+            if(p.phase == Phase::HOVER && n_detections >= 0 && p.misfits >= 2 && racing::relocate<CAMERA, COURSE>(device, e, p.layout, p.mount, detections, n_detections, s.marks_used, p.trusted, p.untrusted*ENVIRONMENT_SPEC::DT)){
                 racing::replay<ENVIRONMENT_SPEC>(device, e, s.actions, s.estimate);
                 s.marks_used = n_detections/2;
+                p.misfits = 0;
                 p.relocations++;
             }
         }

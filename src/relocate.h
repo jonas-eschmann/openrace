@@ -6,7 +6,7 @@
 namespace rl_tools::racing{
     template <typename CAMERA, typename COURSE, typename DEVICE, typename T>
     bool relocate(DEVICE& device, Estimator<T>& e, const Layout<T, COURSE::GATES>& layout, const Mount<T>& mount, const Detection<T>* detections, int n_detections, int used, const T trusted[3], T trusted_seconds){
-        constexpr int MIN_DETECTIONS = 6, STEPS = 2;
+        constexpr int MIN_DETECTIONS = 6, STEPS = 2, MARGIN = 5; // MARGIN: detections it has to explain in addition, 3 replaced good estimates too often
         constexpr T SPACING = 0.12, MAX_SPEED = 1.5;
         if(n_detections < MIN_DETECTIONS){
             return false;
@@ -40,7 +40,7 @@ namespace rl_tools::racing{
         for(int i = 0; i < 3; i++){
             moved += (best.mean.position[i] - trusted[i])*(best.mean.position[i] - trusted[i]);
         }
-        if(best_used < used + 3 || best_used*10 < n_detections*6 || math::sqrt(device.math, moved) > (T)0.1 + MAX_SPEED*trusted_seconds){
+        if(best_used < used + MARGIN || best_used*10 < n_detections*6 || math::sqrt(device.math, moved) > (T)0.1 + MAX_SPEED*trusted_seconds){
             return false;
         }
         const Motion<T> before = e.mean;

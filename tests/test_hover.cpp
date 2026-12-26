@@ -12,17 +12,18 @@
 #include <thread>
 #include <vector>
 
-// test_hover hover.tar [flights] [seconds]; "-" instead of the policy tests the position controller
+// test_hover hover.tar [flights] [seconds] [seed]; "-" instead of the policy tests the position controller
 //: take-off and hover with one model error at a time and with all of them
 using namespace config;
 int main(int argc, char** argv){
     using namespace rl_tools;
     if(argc < 2){
-        std::fprintf(stderr, "Usage: %s hover.tar|- [flights] [seconds]\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s hover.tar|- [flights] [seconds] [seed]\n", argv[0]);
         return 2;
     }
     const int flights = argc > 2 ? std::atoi(argv[2]) : 400;
     const T seconds = argc > 3 ? std::atof(argv[3]) : 12;
+    const int first = argc > 4 ? std::atoi(argv[4]) : 1000; // random seed of the first flight
     int failures = 0;
     std::printf("%-22s %7s %9s %9s %9s %9s  %s\n", "model errors", "failed", "error", "95 %", "estimate", "speed", "ends");
     for(int row = 0; row < stress::N + 4; row++){
@@ -52,7 +53,7 @@ int main(int argc, char** argv){
                     load_actor<HOVER_ENVIRONMENT::Observation>(device, p.hover_policy, argv[1]);
                 }
                 for(int flight = thread_i; flight < flights; flight += n_threads){
-                    init(device, rng, 1000 + flight);
+                    init(device, rng, first + flight);
                     stress::Scenario scenario;
                     stress::sample(device, scenario, level, rng);
                     results[flight] = stress::fly(device, p, scenario, seconds, rng);

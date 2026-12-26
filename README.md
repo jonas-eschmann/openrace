@@ -8,7 +8,7 @@ T4U v3 + kepyur --raw frames--> lens correction -> CNN: 32 marks on the gates ->
                                                                                  +--- sent commands --+
 ```
 
-The video link carries no IMU data, so the filter predicts with the commands that were sent and corrects with the marks. It runs 40 ms in the past, where the newest frame was exposed, and replays the commands since then. The policy never sees an image. A model-based controller takes off, hovers and lands; the policy only races.
+The video link carries no IMU data, so the filter predicts with the commands that were sent and corrects with the marks. It runs 40 ms in the past, where the newest frame was exposed, and replays the commands since then. The policies never see an image. One takes off and hovers, another one races; a model-based controller returns after the last lap and lands.
 
 | Part | File |
 |---|---|
@@ -17,7 +17,9 @@ The video link carries no IMU data, so the filter predicts with the commands tha
 | Reward, speed limit, disturbances, detector error model | `src/environment.h` |
 | Mark association and filter | `src/estimator.h` |
 | Detector and its rendered training data | `src/detector*.h`, `src/scene.h`, `src/rooms.h`, `src/train_detector.cu` |
-| Policy training (PPO) | `src/training_config.h`, `src/train_policy.cu` |
+| Policy training (PPO), the same program for race and hover | `src/training_config.h`, `src/train_policy.cu` |
+| Model errors the hover policy is trained and tested with | `src/stress.h` |
+| Search for the position after the filter used wrong marks | `src/relocate.h` |
 | Take-off, race, landing, abort rules | `src/pilot.h` |
 | Everything to be measured on the real link | `src/airframe.h` |
 | Flight program | `src/fly.cu` |
@@ -30,12 +32,12 @@ RLtools is pinned as a submodule: `git submodule update --init external/rl-tools
 
 ```bash
 CUDACXX=/usr/local/cuda/bin/nvcc cmake -S . -B /vm/data/drone-racing/build -DCMAKE_BUILD_TYPE=Release
-make -C /vm/data/drone-racing/build -j5 train_detector train_policy fly simulate_link test_simulator test_flight evaluate_rendered evaluate_photos
+make -C /vm/data/drone-racing/build -j5 train_detector train_policy train_hover fly simulate_link test_simulator test_flight test_hover evaluate_rendered evaluate_photos
 export CONTA_SEARCH_PATH=/data/conta-shards/procthor
 ./train.sh /vm/data/drone-racing/build /vm/data/drone-racing/final/1 1
 ```
 
-This takes 9 minutes on one RTX 5060 Ti. The detector only depends on the look of the gates and the camera; the policy only on course, aircraft and error model. A change of one does not require retraining the other.
+This takes 9 minutes on one RTX 5060 Ti, plus the hover policy (2.5 minutes on an RTX 5090). `fly` expects `hover.tar` next to `policy.tar`. The detector only depends on the look of the gates and the camera; the policy only on course, aircraft and error model. A change of one does not require retraining the other.
 
 ## Check without hardware
 
@@ -43,9 +45,11 @@ This takes 9 minutes on one RTX 5060 Ti. The detector only depends on the look o
 B=/vm/data/drone-racing; F=$B/final/1
 $B/build/test_simulator
 $B/build/test_flight $F/policy.tar 160                                  # take-off, 5 laps, landing against simulated detections
+$B/build/test_hover $F/hover.tar 3000                                   # take-off and 12 s of hover with one kind of model error at a time and with all of them; - instead of hover.tar: the position controller
 $B/build/evaluate_rendered $F/policy.tar $F/detector.tar $B/rendered 1  # 64 aircraft with rendered video in unseen rooms
 $B/build/evaluate_photos $F/detector.tar $B/photos                      # the photos of the real course
 python3 tests/loopback.py $B/build $F/policy.tar $F/detector.tar $B/loopback/demo 171 1   # the real `fly` in real time against simulated video and radio
+python3 tests/loopback.py $B/build $F/policy.tar $F/detector.tar $B/loopback/hover 171 1 0 0.75   # one minute of hover with wide model errors
 ```
 
 `fly` logs every filter update (`updates.csv`) and which mark each detection was used as (`marks.csv`). `visualize_flight.py` turns a log into a video with the marks, their tracks, the gates drawn at the estimated pose and a map. Real flights have no `--truth`; the error plots then show the filter's own uncertainty.
@@ -140,10 +144,12 @@ What limits speed on the real aircraft is how well the constants of bring-up ste
 | 100 Hz loop with frames aged to exactly 40 ms | Real flight and loopback test (asynchronous video) | Batch evaluation, where frames already arrive on ticks |
 | Canonical 320x240 pinhole image | Real flight (lens is unknown until calibrated), photo evaluation (phone camera) | Rendered training, which could render the fisheye directly |
 | Layout read from a file, everything else compiled in | Real flight (the box moves whenever it is re-assembled) | Training, which randomises around the nominal layout |
-| Separate take-off and landing controller | Real flight, `test_flight`, loopback | Policy training, which starts from hover or mid-lap |
+| Separate take-off and hover policy, landing controller | Real flight with an unidentified aircraft, `test_hover`, loopback | Race training, which starts from hover or mid-lap |
 
 ## Known weaknesses
 
-The stop after the last lap is the least reliable part: about one simulated flight in ten touches something or loses its position there. A slow rate loop is the most dangerous modelling error: at 60 % of the assumed gain most simulated flights crash.
+The stop after the last lap is the least reliable part: about one simulated flight in ten touches something or loses its position there. A slow rate loop is the most dangerous modelling error for the race: at 60 % of the assumed gain most simulated flights crash.
+
+Hover failures in simulation (3000 flights each, position controller -> hover policy): training randomisation 0.2 -> 0.1 %, poor video 16.5 -> 2.2 %, all errors of `src/stress.h` at half of their width 10.6 -> 0.6 %, at three quarters 48 -> 6 %, at full width 88 -> 40 %. The widths are guesses until the aircraft is measured.
 
 When no gate is in view the filter is blind. `external/docs` closes that gap by also matching the video against a scan of the room; here the policy is only trained to keep gates in view and the pilot aborts after 0.6 s.

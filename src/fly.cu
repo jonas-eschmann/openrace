@@ -103,7 +103,7 @@ int main(int argc, char** argv){
         }
     }
     if(argc != 7){
-        std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [--video MHz] [--deadman auto|/dev/input/eventN]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  --deadman: game controller whose right shoulder button must be held to fly, by default the only one connected\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until the button is released\n";
+        std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [--video MHz] [--deadman auto|/dev/input/eventN]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  policy.tar: hover.tar, which takes off and hovers, has to lie next to it\n  --deadman: game controller whose right shoulder button must be held to fly, by default the only one connected\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until the button is released\n";
         return 2;
     }
     const std::string radio_path = argv[4], log_path = argv[6];
@@ -120,6 +120,8 @@ int main(int argc, char** argv){
     auto p = std::make_unique<pilot::Pilot>();
     malloc(device, *p);
     load_actor(device, p->policy, argv[1]);
+    load_actor<HOVER_ENVIRONMENT::Observation>(device, p->hover_policy, (std::filesystem::path(argv[1]).parent_path()/"hover.tar").string());
+    p->learned_hover = true;
     racing::Layout<T, COURSE::GATES> layout;
     racing::load_layout(device, layout, argv[3]);
     init(device, *p, layout, laps);
@@ -248,7 +250,7 @@ int main(int argc, char** argv){
             recorder.write(MARKS, marks.str());
         }
         if(ticks % 50 == 0){
-            std::printf("\r%6.1f s %-6s position %5.2f %5.2f %5.2f uncertainty %.3f m, %2d marks, %ld frames, lap %d  ", seconds(now - start), pilot::NAMES[(int)p->phase], m.position[0], m.position[1], m.position[2], uncertainty, pending.n, seen, p->passed/COURSE::PASSAGES);
+            std::printf("\r%6.1f s %-6s position %5.2f %5.2f %5.2f uncertainty %.3f m, %2d marks, %ld frames, lap %d, %d position searches  ", seconds(now - start), pilot::NAMES[(int)p->phase], m.position[0], m.position[1], m.position[2], uncertainty, pending.n, seen, p->passed/COURSE::PASSAGES, p->relocations);
             std::fflush(stdout);
         }
         if(kill || interrupted || ended || p->phase == pilot::Phase::OFF){
