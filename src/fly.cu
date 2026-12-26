@@ -138,6 +138,7 @@ int main(int argc, char** argv){
         std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [--video MHz] [--smoothness 0..1] [--crossings N] [--pace 0.5..2.5] [--deadman auto|/dev/input/eventN] [--manual auto|/dev/input/eventN [--arm-axis N] [--start X,Y,HEADING] [--test-inputs AXIS]]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  --smoothness: of the hover, 0: holds the position tightly, 1: calmest but drifts in a draught, default 0.5\n  --crossings: with laps 0, fly slowly through the box this many times after the hover has settled: in forwards, half a turn in the middle, out backwards; an odd number ends hovering on the desk side\n  --pace: of the crossings, 1 takes 14 s for each, 2 half of that\n  policy.tar: hover.tar, which takes off and hovers, has to lie next to it\n  --deadman: game controller whose right shoulder button must be held to fly, by default the only one connected\n  --manual: an EdgeTX radio in USB joystick mode flies, the policies and the game controller are not used; the motors run while the switch on axis N (default 4, channel 5) is up\n  --test-inputs: while the switch on this axis is up, small quick inputs are added in flight to measure the response\n  --start: where the aircraft stands in metres and degrees, for example 0.95,0,180 on the other side of the box; only with --manual\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until the button is released\n";
         return 2;
     }
+    preset::follow(argv, argv[1]);
     const std::string radio_path = argv[4];
     std::string log_path = argv[6];
     for(int i = 2; std::filesystem::exists(log_path + "/flight.csv"); i++){ // never overwrites a flight
@@ -235,7 +236,7 @@ int main(int argc, char** argv){
             if(receiver.frames != seen){
                 got = true;
                 seen = receiver.frames;
-                exposure = receiver.arrival - std::chrono::microseconds((int)(airframe::VIDEO_DELAY*1e6));
+                exposure = receiver.arrival - std::chrono::microseconds((int)(VEHICLE::VIDEO_DELAY*1e6));
                 std::swap(frame, receiver.latest);
             }
         }

@@ -4,7 +4,7 @@
 
 namespace rl_tools::racing{
     // NewBeeDrone Hummingbird V4: 65 mm Cockroach frame, 0702 30000KV, 31 mm tri-blades, 19.4 g dry (measured by two reviewers) plus a 1S 300 mAh pack.
-    // Thrust, drag, lag and rate-loop gains were fitted to three flights by hand and three hovers of the policy (README, bring-up step 6) with feedforward and throttle boost of Betaflight off. The video only shows the whole chain from command to picture: how it is split between delay, lag and gain is a choice among combinations that fit about equally well. The inertia comes from the similar Air65 in external/docs and does not matter while the motors are not saturated.
+    // What is known without flying; what is fitted to flights and how uncertain it is stands in src/presets.h. The inertia comes from the similar Air65 in external/docs and does not matter while the motors are not saturated.
     template <typename T>
     struct Hummingbird{
         static constexpr T MASS = 0.0272;
@@ -13,32 +13,11 @@ namespace rl_tools::racing{
             constexpr T VALUES[] = {1.0e-5, 1.0e-5, 1.7e-5};
             return VALUES[i];
         }
-        static constexpr T MOTOR_THRUST = 0.44;            // N per motor at full throttle and full charge without the sag; extrapolated from the range around hover
-        static constexpr T THRUST_LINEAR = 0.2;            // thrust = MOTOR_THRUST*(linear*u + (1 - linear)*u^2). Sets how strongly thrust follows the throttle at hover, 35 m/s^2 per unit: with 27 in the filter the policy bounced by 5 cm at 1.8 Hz
-        static constexpr T HOVER_SLOPE = 0.63;             // derivative of the thrust with respect to the mixer output at hover, as a share of MOTOR_THRUST
         static constexpr T YAW_TORQUE = 0.006;             // Nm per N
-        static constexpr T MOTOR_LAG = 0.040;              // s, speeding up
-        static constexpr T MOTOR_LAG_FALLING = 0.060;      // s, slowing down: with 26 ms and a delay instead, which looks the same at 1.8 Hz, the policy bounced at 4 Hz
         static constexpr T IDLE = 0.055;                   // Betaflight dshot_idle_value
-        RL_TOOLS_FUNCTION_PLACEMENT static constexpr T drag(int i){
-            constexpr T VALUES[] = {0.9, 0.9, 0.4};
-            return VALUES[i];
-        }   // 1/s, body frame, linear rotor drag
-        static constexpr T SAG = 0.17;                     // relative voltage loss at full load
-        RL_TOOLS_FUNCTION_PLACEMENT static constexpr T rate_p(int i){
-            constexpr T VALUES[] = {240, 240, 120};
-            return VALUES[i];
-        }       // 1/s, of the closed Betaflight loop
-        RL_TOOLS_FUNCTION_PLACEMENT static constexpr T rate_d(int i){
-            constexpr T VALUES[] = {1.4, 1.4, 0.9};
-            return VALUES[i];
-        }
         static constexpr T RADIUS = 0.048;                 // half extent over the ducts
         static constexpr T GRAVITY = 9.81;
         static constexpr T MAX_RATE = 12;                  // rad/s at full stick deflection of the policy (690 deg/s)
-        static constexpr T COMMAND_DELAY = 0.010;          // policy output to stick change in the flight controller
-        static constexpr int THROTTLE_DELAY_TICKS = 0;     // of 10 ms by which the throttle acts later than the rate setpoints
-        static constexpr T MAX_ACCELERATION = 4*MOTOR_THRUST/MASS;
     };
     template <typename VEHICLE, typename T>
     RL_TOOLS_FUNCTION_PLACEMENT T thrust_fraction(T u){
@@ -85,9 +64,9 @@ namespace rl_tools::racing{
         d = {};
         d.mass = VEHICLE::MASS*spread(0.05);
         d.gravity[2] = -VEHICLE::GRAVITY;
-        const T thrust = VEHICLE::MOTOR_THRUST*spread(0.18);
-        const T rising = VEHICLE::MOTOR_LAG*spread(0.3), falling = VEHICLE::MOTOR_LAG_FALLING*spread(0.3);
-        const T linear = VEHICLE::THRUST_LINEAR + randomization*random::uniform_real_distribution(device.random, (T)-0.1, (T)0.15, rng);
+        const T thrust = VEHICLE::MOTOR_THRUST*spread(VEHICLE::THRUST_SPREAD);
+        const T rising = VEHICLE::MOTOR_LAG*spread(VEHICLE::LAG_SPREAD), falling = VEHICLE::MOTOR_LAG_FALLING*spread(VEHICLE::LAG_SPREAD);
+        const T linear = VEHICLE::THRUST_LINEAR + randomization*random::uniform_real_distribution(device.random, -VEHICLE::LINEAR_LESS, VEHICLE::LINEAR_MORE, rng);
         for(int i = 0; i < 4; i++){ // front-right, rear-right, rear-left, front-left
             const T motor = thrust*spread(0.04);
             d.rotor_positions[i][0] = (i == 0 || i == 3 ? 1 : -1)*VEHICLE::ARM;
@@ -104,18 +83,18 @@ namespace rl_tools::racing{
         for(int axis = 0; axis < 3; axis++){
             d.J[axis][axis] = VEHICLE::inertia(axis)*inertia;
             d.J_inv[axis][axis] = 1/d.J[axis][axis];
-            p.rate_p[axis] = VEHICLE::rate_p(axis)*spread(0.25);
-            p.rate_d[axis] = VEHICLE::rate_d(axis)*spread(0.25);
+            p.rate_p[axis] = VEHICLE::rate_p(axis)*spread(VEHICLE::RATE_SPREAD);
+            p.rate_d[axis] = VEHICLE::rate_d(axis)*spread(VEHICLE::RATE_SPREAD);
         }
         d.action_limit.min = 0;
         d.action_limit.max = 1;
-        const T drag = spread(0.5);
+        const T drag = spread(VEHICLE::DRAG_SPREAD);
         for(int axis = 0; axis < 3; axis++){
             p.drag[axis] = VEHICLE::drag(axis)*drag*d.mass;
         }
-        p.charge = 1 - randomization*random::uniform_real_distribution(device.random, (T)0, (T)0.10, rng);
-        p.sag = VEHICLE::SAG*spread(0.4);
-        p.command_delay = VEHICLE::COMMAND_DELAY + randomization*random::uniform_real_distribution(device.random, (T)-0.005, (T)0.010, rng);
+        p.charge = 1 - randomization*random::uniform_real_distribution(device.random, (T)0, VEHICLE::CHARGE_LESS, rng);
+        p.sag = VEHICLE::SAG*spread(VEHICLE::SAG_SPREAD);
+        p.command_delay = VEHICLE::COMMAND_DELAY + randomization*random::uniform_real_distribution(device.random, -VEHICLE::DELAY_LESS, VEHICLE::DELAY_MORE, rng);
         p.throttle_delay = VEHICLE::THROTTLE_DELAY_TICKS*(T)0.01 + randomization*random::uniform_real_distribution(device.random, (T)0, (T)0.010, rng);
     }
 
@@ -124,7 +103,8 @@ namespace rl_tools::racing{
     RL_TOOLS_FUNCTION_PLACEMENT T nominal_acceleration(DEVICE& device, T throttle){
         const T motor = VEHICLE::IDLE + (1 - VEHICLE::IDLE)*throttle;
         const T voltage = 1 - VEHICLE::SAG*motor;
-        return VEHICLE::MAX_ACCELERATION*thrust_fraction<VEHICLE>(motor*voltage*math::sqrt(device.math, voltage));
+        constexpr T MAX_ACCELERATION = 4*VEHICLE::MOTOR_THRUST/VEHICLE::MASS;
+        return MAX_ACCELERATION*thrust_fraction<VEHICLE>(motor*voltage*math::sqrt(device.math, voltage));
     }
     // throttle command and motor speed at which a sampled vehicle hovers
     template <typename VEHICLE, typename DEVICE, typename T, typename TI>

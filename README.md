@@ -13,7 +13,7 @@ The video link carries no IMU data, so the filter predicts with the commands tha
 | Part | File |
 |---|---|
 | Course, route, flyable volume | `src/course.h` |
-| Aircraft constants and their randomisation | `src/vehicle.h` |
+| Model of the aircraft and its randomisation, by preset | `src/presets.h`, `src/vehicle.h` |
 | Reward, speed limit, disturbances, detector error model | `src/environment.h` |
 | Mark association and filter | `src/estimator.h` |
 | Detector and its rendered training data | `src/detector*.h`, `src/scene.h`, `src/rooms.h`, `src/train_detector.cu` |
@@ -26,6 +26,7 @@ The video link carries no IMU data, so the filter predicts with the commands tha
 | Reading an EdgeTX radio for manual flights | `src/sticks.h` |
 | Video receiver and its bring-up tool | `src/video.*`, `src/receive_video.cpp` |
 | Video or live view of what the estimator saw and believed | `visualize_flight.py` |
+| Presentation video: onboard picture with marks and gate model next to a 3D view | `visualize_race.py` |
 
 ## Train
 
@@ -65,6 +66,12 @@ uv run --no-project --with numpy --with pillow --with pygame python visualize_fl
 ```bash
 L=$B/loopback/demo
 python visualize_flight.py $L $L/radio-layout.txt $L/estimator.mp4 --truth $L/radio-truth.csv   # also --from, --to, --speed 0.25
+```
+
+`visualize_race.py` makes a cleaner video of the same log to show to others: the picture with the marks and the gates at the estimated pose, and the box, the aircraft and its trajectory in 3D at the moment of that picture:
+
+```bash
+python visualize_race.py data/drone-racing/final/10/race/r1-4 survey/layout.txt race.mp4   # also --from, --to, --speed 0.25
 ```
 
 ## Video through an MT7921AU WiFi adapter
@@ -124,7 +131,7 @@ Do these in order, each before the first powered flight that depends on it. The 
    ```
    `-` means that nothing is transmitted. Copy the tilt to `src/camera.h`. Retrain the policies if it changes by more than 2 degrees, and the detector if it is more than 5 degrees from the 25 it was trained with.
 5. **Video delay.** Only the time from a command to the picture that shows its effect matters, the sum of `COMMAND_DELAY` and `VIDEO_DELAY`. Step 6 measures it.
-6. **Aircraft.** Fly by hand (step 7) and fit thrust, motor lag, drag, the rate-loop response (`rate_p`, `rate_d`) in `src/vehicle.h` and the delay to commands and marks of the recording; none of them is published. Then retrain the policies. The present values come from three flights by hand and 2 minutes of hover: a turn is visible 30 to 45 ms after its command, the thrust follows the throttle with a lag of 40 ms upwards and 60 ms downwards, hovering takes 32 to 33 % throttle, and around it the thrust changes by 35 m/s^2 per unit of throttle. The filter needs these values as much as the policy: with 27 m/s^2 and a lag of 17 ms it made the hover bounce by 5 cm at 1.8 Hz, with a delay in place of the slow motors by 2 cm at 4 Hz. The simulator reproduces both.
+6. **Aircraft.** Fly by hand (step 7) and fit thrust, motor lag, drag, the rate-loop response (`rate_p`, `rate_d`) in `src/presets.h` and the delay to commands and marks of the recording; none of them is published. Then retrain the policies. The present values come from three flights by hand and 2 minutes of hover: a turn is visible 30 to 45 ms after its command, the thrust follows the throttle with a lag of 40 ms upwards and 60 ms downwards, hovering takes 32 to 33 % throttle, and around it the thrust changes by 35 m/s^2 per unit of throttle. The filter needs these values as much as the policy: with 27 m/s^2 and a lag of 17 ms it made the hover bounce by 5 cm at 1.8 Hz, with a delay in place of the slow motors by 2 cm at 4 Hz. The simulator reproduces both.
 7. **By hand.** An EdgeTX radio in USB joystick mode flies the aircraft through `fly`, which records video, commands and the estimate; the policies do nothing. Every flight gets a folder of its own: if the given one holds a flight, a number is added. Turn off the internal and external RF of the radio model: two transmitters must not compete for the receiver. Channels 1 to 4 are roll, pitch, throttle and yaw, the arm switch is channel 5 (`--arm-axis` picks another axis, counted from 0):
    ```bash
    $B/build/fly $F/policy.tar $F/detector.tar survey/layout.txt /dev/ttyUSB0 0 $B/manual/1 --video 5800 --manual auto
@@ -138,7 +145,27 @@ After the first flights, replace the detector error model in `src/environment.h`
 
 ## Going faster
 
-Raise `SPEED_LIMIT` in `src/environment.h` and continue from the previous policy (`train_policy OUTPUT SEED PREVIOUS/policy.tar`, 3 minutes alone on the GPU). The limit is soft: with 1.0 the policy flies 1.3 m/s on average. Training includes the model errors and draughts of `src/stress.h` up to `HARDEST_ERRORS`. From scratch that only worked at 1.0 m/s with 0.5; at 1.5 and 2.2 m/s the policy learned to hang back instead of racing. `final/8` was then continued with 0.9. Failures of `test_race POLICY 200 1` (take-off, one lap, landing):
+### Presets
+
+`src/presets.h` holds what we believe about the aircraft: the model that filter and simulator share, and how far the real one may be from it while a policy trains. A preset lists only what it changes in the one before, and which flights justify it. A new one is added for a major step, not for every fit.
+
+| Step | Commit | What changed |
+|---|---|---|
+| Guess | `8aa70e7` | Constants of similar aircraft, nothing flown |
+| First flights by hand | `236c5a9` | Thrust, lag and rate loop fitted; hovers, but bounces |
+| Hovers fitted | `565fc12` | Thrust against throttle and slow motors; hover is smooth |
+| `Robust` | | The same model with wide ranges, everything up to `final/10`. Hover and stop policies stay here, and new tasks start here |
+| `Measured` | | Drag 1.35 instead of 0.9, command to picture 22 instead of 30 ms, narrower drag, thrust, lag, rate and delay; 18 race flights |
+
+- A policy file carries the name of its preset. `fly`, `test_race` and `test_flight` read it and continue as `fly-measured` and so on, because the filter needs the same model. Files without a name are `robust`.
+- `test_race POLICY FLIGHTS LAPS SEED measured` and the last argument of `tests/loopback.py` choose the preset of the simulated aircraft, whatever that of the policy. `measured` tells how a policy does on this aircraft, `robust` (the default) what it costs if the measurement is wrong or the aircraft has changed. Then go back to a `robust` policy and fit again.
+- Draughts, detector faults, gate positions and camera angle depend on the day or the room. They are not part of a preset and are not tightened.
+
+`tools/fit_aircraft.py survey/layout.txt FLIGHTS...` fits the model to recorded races. It predicts half a second at a time from the recorded commands and compares with the marks in the pictures, without the filter. On simulated flights it finds the drag 0.09 too high (within 0.06) and the delay 4 ms too short (within 5 ms) when only drag, delay and tilt are free. With all ten parameters free it cannot tell delay, lag and rate gains apart; on flights that were not fitted, drag, delay and tilt bring most of the improvement (mark error 1.335 to 1.154, all ten: 1.121).
+
+### Training
+
+`tools/train_race.py BUILD OUTPUT final/10 --preset measured --from POLICY --stages 2.5:0.7,3.0:0.7` raises the speed in stages, trains three seeds each and continues from the one that does best in `test_race` with aircraft of its preset. Single runs are erratic: with the same settings one seed can collapse while another improves. By hand: `train_policy OUTPUT SEED PREVIOUS/policy.tar --speed 2.5 --errors 0.7`, 3 minutes alone on the GPU. The limit is soft: with 1.0 the policy flies 1.3 m/s on average. Training includes the model errors and draughts of `src/stress.h` up to the level `--errors`. From scratch that only worked at 1.0 m/s with 0.5; at 1.5 and 2.2 m/s the policy learned to hang back instead of racing. `final/8` was then continued with 0.9. Failures of `test_race POLICY 200 1` (take-off, one lap, landing):
 
 | Policy | Lap | Training randomisation | All errors at 50 % | Full draught |
 |---|---|---|---|---|
@@ -154,6 +181,17 @@ With 300 other flights, `final/8` fails in 0.7, 5 and 12.3 %. At 1.5 m/s the pos
 On rendered video in real time (`tests/loopback.py`, errors 0 to 0.75), 14 of 15 simulated aircraft landed; the other one (seed 6: drag 0.46 instead of 0.9, slow motors) flies up to 2.5 m/s and hits a gate in 7 of 9 tries. The real aircraft is not like it: it flew `final/8` in 5.2 to 5.3 s per lap (4 laps, never closer than 12 cm to the fabric by its own estimate), as the nominal model does, and that one in 4.8 s. `final/9` flew three real laps in 4.3 s each, never closer than 14 cm, and landed within 3 cm of the start; the filter's corrections along the flight direction say that the real drag is slightly higher than the model's, not lower.
 
 `final/10` continues from `final/9` for 1000 iterations and keeps its `stop.tar`: one trained from wider, independently drawn finish states was worse. In flights of three laps it is as reliable as `final/9` with the training randomisation (0.3 % each) and with all errors at 50 % somewhat less (4 against 1 %); 15 of 16 simulated aircraft land on rendered video, seed 6 again hits a gate. Continuing further at 3.0 m/s gave laps of 3.1 s, but 13 % failures, or fell back to 4.1 s.
+
+`final/11` is the first `measured` policy: from `final/10` with `--stages 2.5:1.0,3.0:1.0`. With the ranges of the aircraft narrower, training can afford draughts and detector faults at full level; with 0.7 all of the gain went into speed and draughts failed four times as often. 400 flights of three laps that were not used to choose it:
+
+| Policy | Aircraft | Lap | As sampled | All errors at 50 % | at 75 % | Full draught |
+|---|---|---|---|---|---|---|
+| `final/10` | measured | 3.81 s | 0 % | 1.8 % | 11.8 % | 4.8 % |
+| `final/11` | measured | 3.36 s | 0.2 % | 1.8 % | 10 % | 6 % |
+| `final/11` | robust (200 flights) | 3.45 s | 6.5 % | 44 % | 72.5 % | 52 % |
+| 3.5 m/s (`analysis/race/policy_measured_3.5.tar`), 300 flights, chosen on them | measured | 3.03 s | 0.3 % | 3.7 % | 16.3 % | 14 % |
+
+The real aircraft flew `final/10` for 41 laps without a crash, 3.7 to 3.8 s per lap where `measured` predicts 3.8. Its closest pass within three laps was 8 to 12 cm; the simulation has a median of 11.9 cm with all errors at 50 % and 9.5 cm at 75 %, which is why `train_race.py` judges by these two rows. In three of these flights the filter lost up to 5 cm in the box and recovered (`uncertainty` jumps to 19 cm); replayed with the `measured` model, one of the three remains.
 
 Earlier results, with an aircraft model that has since been replaced and without model errors:
 

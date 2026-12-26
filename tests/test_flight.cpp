@@ -46,6 +46,7 @@ int main(int argc, char** argv){
     if(argc < 2){
         return failures;
     }
+    preset::follow(argv, argv[1]);
     const int flights = argc > 2 ? std::atoi(argv[2]) : 40, laps = 5;
     pilot::Pilot p;
     malloc(device, p);
@@ -57,15 +58,15 @@ int main(int argc, char** argv){
     if(p.learned_stop){
         load_actor<HOVER_ENVIRONMENT::Observation>(device, p.stop_policy, stop.string());
     }
-    ENVIRONMENT environment;
+    AIRCRAFT environment;
     environment.hover_start = 1;
     environment.severity = 1;
     int landed = 0;
     double hover_error = 0, touchdown_speed = 0, race_seconds = 0;
     std::map<std::string, int> ends;
     for(int flight = 0; flight < flights; flight++){
-        ENVIRONMENT::Parameters parameters;
-        ENVIRONMENT::State s;
+        AIRCRAFT::Parameters parameters;
+        AIRCRAFT::State s;
         sample_initial_parameters(device, environment, parameters, rng);
         sample_initial_state(device, environment, parameters, s, rng);
         auto& body = s.vehicle.body;

@@ -139,6 +139,7 @@ namespace rl_tools::racing{
         T hover_start = SPEC::TASK::HOVER_START; // share of episodes that start hovering in front of the box, the rest start mid-lap
         T severity = SPEC::TASK::SENSING_SEVERITY;
         T errors = 0; // scales the model errors of src/stress.h; the tests widen them themselves
+        T speed_limit = SPEC::TASK::SPEED_LIMIT;
         T smoothest = 1; // upper end of the smoothness that is sampled
         T caution = 1; // scales what crashing and losing the position cost
         static constexpr TI N_AGENTS = 1;
@@ -446,7 +447,7 @@ namespace rl_tools{
             p.mount.offset[i] = CAMERA::offset(i) + uniform((T)0.003);
         }
         p.focal_scale = 1 + uniform((T)0.015);
-        p.latency = SPEC::LATENCY_TICKS + uniform((T)0.5);
+        p.latency = SPEC::LATENCY_TICKS + uniform(SPEC::VEHICLE::LATENCY_SPREAD);
         p.disturbance = {};
         p.smoothness = random::uniform_real_distribution(device.random, (T)0, env.smoothest, rng);
         {
@@ -606,7 +607,7 @@ namespace rl_tools{
         if(uniform(0, 1) >= env.hover_start){
             for(int attempt = 0; attempt < 8 && !found; attempt++){
                 target = random::uniform_int_distribution(device.random, 0, COURSE::PASSAGES - 1, rng);
-                const T back = uniform(0.05, 0.4), speed = uniform(0.3, SPEC::TASK::SPEED_LIMIT);
+                const T back = uniform(0.05, 0.4), speed = uniform(0.3, env.speed_limit);
                 T ahead[3];
                 const T y = uniform(-0.08, 0.08), z = uniform(-0.08, 0.08);
                 passage_point<COURSE>(device, p.actual, target, -back, y, z, position);
@@ -852,7 +853,7 @@ namespace rl_tools{
             const T excess = math::max(device.math, math::abs(device.math, get(action, 0, i)) - 1, (T)0);
             change += difference*difference + excess*excess;
         }
-        const T over = math::max(device.math, norm(device, next.vehicle.body.linear_velocity) - TASK::SPEED_LIMIT, (T)0);
+        const T over = math::max(device.math, norm(device, next.vehicle.body.linear_velocity) - env.speed_limit, (T)0);
         const T close = math::max(device.math, SPEC::VEHICLE::RADIUS + TASK::CLEARANCE_MARGIN - next.nearest, (T)0)/TASK::CLEARANCE_MARGIN;
         const T progress = norm(device, before) - (next.target != state.target ? (T)0 : norm(device, after));
         return TASK::PROGRESS*progress - TASK::COMMAND_CHANGE*change - SPEC::DT*(TASK::BODY_RATE*rate + TASK::OVERSPEED*over*over + TASK::CLEARANCE*close*close + env.caution*TASK::UNCERTAINTY*math::min(device.math, uncertainty(device, next.estimator), (T)1)) - (next.crashed ? env.caution*TASK::CRASH : (T)0);

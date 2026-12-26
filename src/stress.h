@@ -23,8 +23,9 @@ namespace rl_tools::racing::stress{
         const auto factor = [&](int i, T widest){ // between 1/widest and widest
             return math::exp(device.math, math::log(device.math, widest)*level[i]*uniform(1));
         };
+        using VEHICLE = typename SPEC::VEHICLE;
         auto& d = p.vehicle.dynamics;
-        const T thrust = factor(THRUST, (T)1.25), rising = factor(LAG, (T)2.2), falling = rising*factor(LAG, (T)1.2), gain = factor(RATE, (T)2), damping = factor(RATE, (T)2), drag = factor(DRAG, (T)2.5);
+        const T thrust = factor(THRUST, VEHICLE::THRUST_WIDEST), rising = factor(LAG, VEHICLE::LAG_WIDEST), falling = rising*factor(LAG, VEHICLE::FALLING_WIDEST), gain = factor(RATE, VEHICLE::RATE_WIDEST), damping = factor(RATE, VEHICLE::RATE_WIDEST), drag = factor(DRAG, VEHICLE::DRAG_WIDEST);
         for(int i = 0; i < 4; i++){
             const T motor = thrust*(1 + level[MOTORS]*uniform((T)0.1));
             d.rotor_thrust_coefficients[i][1] *= motor;
@@ -37,8 +38,8 @@ namespace rl_tools::racing::stress{
             p.vehicle.rate_d[i] *= damping/thrust;
             p.vehicle.drag[i] *= drag;
         }
-        p.vehicle.command_delay += level[DELAY]*(T)0.005*(1 + uniform(1));
-        p.latency += level[LATENCY]*uniform((T)1.5);
+        p.vehicle.command_delay += level[DELAY]*VEHICLE::DELAY_WIDEST*(1 + uniform(1));
+        p.latency += level[LATENCY]*uniform(VEHICLE::LATENCY_WIDEST);
         const T degree = math::PI<T>/180;
         T turn[9], axes[9];
         euler_to_matrix(device, level[CAMERA]*uniform(2)*degree, level[CAMERA]*uniform(3)*degree, level[CAMERA]*uniform(2)*degree, turn);

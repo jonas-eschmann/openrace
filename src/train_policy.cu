@@ -65,12 +65,14 @@ double seconds_since(const std::chrono::steady_clock::time_point& start){
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
+T speed_limit = TRAINED_TASK::SPEED_LIMIT, errors = 1; // --speed, --errors
 void configure(BATCH& batch, T hover_start, T severity, T caution = 1, T smoothest = 1){
     std::vector<TRAINED> environments(N_ENVIRONMENTS);
     for(auto& environment: environments){
         environment.hover_start = hover_start;
         environment.severity = severity;
-        environment.errors = 1;
+        environment.errors = errors;
+        environment.speed_limit = speed_limit;
         environment.caution = caution;
         environment.smoothest = smoothest;
     }
@@ -187,8 +189,20 @@ void evaluate_policy(DEVICE_GPU& device_gpu, DEVICE& device, BATCH& environment,
 
 int main(int argc, char** argv){
     using namespace rl_tools;
+    for(; argc > 4; argc -= 2){
+        const std::string option = argv[argc - 2];
+        if(option == "--speed"){
+            speed_limit = std::stof(argv[argc - 1]);
+        }
+        else if(option == "--errors"){ // of the race: the hardest level of src/stress.h
+            errors = std::stof(argv[argc - 1])/TRAINED_TASK::HARDEST_ERRORS;
+        }
+        else{
+            break;
+        }
+    }
     if(argc < 3 || argc > 4){
-        std::cerr << "Usage: " << argv[0] << " output-directory seed [warm-start.tar]\n";
+        std::cerr << "Usage: " << argv[0] << " output-directory seed [warm-start.tar] [--speed m/s] [--errors level]\n";
         return 2;
     }
     const std::string output = argv[1];

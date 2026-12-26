@@ -22,6 +22,7 @@ target_compile_definitions(train_stop PRIVATE TRAIN_STOP)
 target_link_libraries(train_stop PRIVATE RLtools::RLtools)
 set_target_properties(train_stop PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
 
+set(PRESETS Measured) # names in src/presets.h besides Robust
 enable_testing()
 add_executable(test_simulator tests/test_simulator.cpp)
 target_link_libraries(test_simulator PRIVATE RLtools::RLtools)
@@ -59,6 +60,19 @@ target_link_libraries(fake_controller PRIVATE ${CMAKE_DL_LIBS})
 add_dependencies(simulate_link fake_controller) # both are only for tests/loopback.py
 target_link_libraries(simulate_link PRIVATE RLtools::RLtools hyperlux_backend hyperlux_stb)
 set_target_properties(simulate_link PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+
+# The same programs for the other presets of src/presets.h; src/checkpoint.h picks the one that belongs to a policy
+foreach(PRESET ${PRESETS})
+    string(TOLOWER ${PRESET} NAME)
+    foreach(PROGRAM train_policy test_race test_flight test_hover fly)
+        get_target_property(SOURCES ${PROGRAM} SOURCES)
+        add_executable(${PROGRAM}-${NAME} ${SOURCES})
+        target_compile_definitions(${PROGRAM}-${NAME} PRIVATE PRESET=${PRESET})
+        target_link_libraries(${PROGRAM}-${NAME} PRIVATE RLtools::RLtools)
+        set_target_properties(${PROGRAM}-${NAME} PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+    endforeach()
+    target_link_libraries(fly-${NAME} PRIVATE video)
+endforeach()
 
 # Analog video through an MT7921AU WiFi adapter: only the library sources of BirriaSDR and the decoder of kepyur (GPL-2.0), not their programs
 find_package(PkgConfig REQUIRED)

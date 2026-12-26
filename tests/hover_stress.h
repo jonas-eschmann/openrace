@@ -8,17 +8,22 @@ namespace stress{
     namespace errors = rl_tools::racing::stress;
     constexpr int N = errors::FACTORS;
     struct Scenario{
-        ENVIRONMENT environment;
-        ENVIRONMENT::Parameters parameters;
+        AIRCRAFT environment;
+        AIRCRAFT::Parameters parameters;
     };
-    // level 0: the randomisation of the race training, 1: everything that is still plausible
-    template <typename DEVICE, typename RNG>
+    // An aircraft of the preset SAMPLED. level 0: its randomisation, 1: everything that is still plausible; draughts, detector faults, gates and camera do not depend on the preset
+    template <typename SAMPLED = rl_tools::racing::presets::Robust<T>, typename DEVICE, typename RNG>
     void sample(DEVICE& device, Scenario& s, const T level[N], RNG& rng){
         using namespace rl_tools;
+        using SPEC = racing::Specification<T, TI, COURSE, SAMPLED, CAMERA, TASK, DETECTOR>;
         s = {};
         s.environment.severity = 1 + level[errors::VISION];
-        sample_initial_parameters(device, s.environment, s.parameters, rng);
-        errors::widen<ENVIRONMENT_SPEC>(device, s.parameters, level, rng);
+        racing::Environment<SPEC> environment;
+        typename racing::Environment<SPEC>::Parameters p;
+        sample_initial_parameters(device, environment, p, rng);
+        errors::widen<SPEC>(device, p, level, rng);
+        p.latency += (SAMPLED::VIDEO_DELAY - VEHICLE::VIDEO_DELAY)/ENVIRONMENT_SPEC::DT; // the filter dates the pictures by its own preset
+        s.parameters = {p.vehicle, p.actual, p.surveyed, p.mount, p.focal_scale, p.latency, p.disturbance, p.smoothness};
     }
     struct Result{
         std::string end = "hovering";
@@ -29,7 +34,7 @@ namespace stress{
     Result fly(DEVICE& device, pilot::Pilot& p, Scenario& s, T seconds, RNG& rng, int crossings = 0){
         using namespace rl_tools;
         Result result;
-        ENVIRONMENT::State state;
+        AIRCRAFT::State state;
         sample_initial_state(device, s.environment, s.parameters, state, rng);
         auto& body = state.vehicle.body;
         ground::Stand stand;

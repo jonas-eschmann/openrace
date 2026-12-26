@@ -24,8 +24,8 @@ constexpr T HALF_SHUTTER = 0.7; // ticks
 
 int main(int argc, char** argv){
     using namespace rl_tools;
-    if(argc != 5 && argc != 6){
-        std::cerr << "Usage: " << argv[0] << " radio-link-path room seed seconds [errors] | fly ...\n";
+    if(argc < 5 || argc > 7){
+        std::cerr << "Usage: " << argv[0] << " radio-link-path room seed seconds [errors] [robust|measured] | fly ...\n";
         return 2;
     }
     const std::string link = argv[1];
@@ -55,24 +55,39 @@ int main(int argc, char** argv){
     racing::scene::malloc(device, *rooms, room, seed + 77);
     typename DEVICE::SPEC::RANDOM::ENGINE<> rng;
     init(device, rng, seed);
-    ENVIRONMENT environment;
+    AIRCRAFT environment;
     environment.hover_start = 1;
     environment.severity = 1;
-    ENVIRONMENT::Parameters parameters;
-    ENVIRONMENT::State s;
-    sample_initial_parameters(device, environment, parameters, rng);
-    parameters.actual = rooms->layouts[0];
-    parameters.surveyed = rooms->surveys[0];
-    racing::save_layout(parameters.surveyed, link + "-layout.txt");
-    if(argc == 6){ // src/stress.h, except what the rendered gates and the real video delay already decide
-        T level[racing::stress::FACTORS];
-        for(int i = 0; i < racing::stress::FACTORS; i++){
-            level[i] = i == racing::stress::SURVEY || i == racing::stress::LATENCY ? 0 : std::stof(argv[5]);
+    AIRCRAFT::Parameters parameters;
+    AIRCRAFT::State s;
+    T video_delay = 0;
+    const auto sample_aircraft = [&](auto sampled){
+        using SAMPLED = decltype(sampled);
+        using SPEC = racing::Specification<T, TI, COURSE, SAMPLED, CAMERA, TASK, DETECTOR>;
+        racing::Environment<SPEC> sampling;
+        typename racing::Environment<SPEC>::Parameters p;
+        sample_initial_parameters(device, sampling, p, rng);
+        p.actual = rooms->layouts[0];
+        p.surveyed = rooms->surveys[0];
+        if(argc >= 6 && std::stof(argv[5]) > 0){ // src/stress.h, except what the rendered gates and the real video delay already decide
+            T level[racing::stress::FACTORS];
+            for(int i = 0; i < racing::stress::FACTORS; i++){
+                level[i] = i == racing::stress::SURVEY || i == racing::stress::LATENCY ? 0 : std::stof(argv[5]);
+            }
+            racing::stress::widen<SPEC>(device, p, level, rng);
         }
-        racing::stress::widen<ENVIRONMENT_SPEC>(device, parameters, level, rng);
+        parameters = {p.vehicle, p.actual, p.surveyed, p.mount, p.focal_scale, p.latency, p.disturbance, p.smoothness};
+        video_delay = SAMPLED::VIDEO_DELAY;
+    };
+    if(argc == 7 && std::string(argv[6]) == "measured"){
+        sample_aircraft(racing::presets::Measured<T>{});
     }
+    else{
+        sample_aircraft(racing::presets::Robust<T>{});
+    }
+    racing::save_layout(parameters.surveyed, link + "-layout.txt");
     sample_initial_state(device, environment, parameters, s, rng);
-    std::fprintf(stderr, "simulated aircraft: thrust x%.2f, motor lag %.0f/%.0f ms, rate gains P %.1f D %.2f, commands %.0f ms and pictures %.0f ms late, drag %.2f\n", (parameters.vehicle.dynamics.rotor_thrust_coefficients[0][1] + parameters.vehicle.dynamics.rotor_thrust_coefficients[0][2])/VEHICLE::MOTOR_THRUST*VEHICLE::MASS/parameters.vehicle.dynamics.mass, 1e3*parameters.vehicle.dynamics.rotor_time_constants_rising[0], 1e3*parameters.vehicle.dynamics.rotor_time_constants_falling[0], parameters.vehicle.rate_p[0], parameters.vehicle.rate_d[0], 1e3*parameters.vehicle.command_delay, 1e3*airframe::VIDEO_DELAY, parameters.vehicle.drag[0]/parameters.vehicle.dynamics.mass);
+    std::fprintf(stderr, "simulated aircraft: thrust x%.2f, motor lag %.0f/%.0f ms, rate gains P %.1f D %.2f, commands %.0f ms and pictures %.0f ms late, drag %.2f\n", (parameters.vehicle.dynamics.rotor_thrust_coefficients[0][1] + parameters.vehicle.dynamics.rotor_thrust_coefficients[0][2])/VEHICLE::MOTOR_THRUST*VEHICLE::MASS/parameters.vehicle.dynamics.mass, 1e3*parameters.vehicle.dynamics.rotor_time_constants_rising[0], 1e3*parameters.vehicle.dynamics.rotor_time_constants_falling[0], parameters.vehicle.rate_p[0], parameters.vehicle.rate_d[0], 1e3*parameters.vehicle.command_delay, 1e3*video_delay, parameters.vehicle.drag[0]/parameters.vehicle.dynamics.mass);
     ground::Stand stand;
     ground::place(device, stand, s, COURSE::start(0) + (T)0.03, (T)-0.02, (T)0.05);
     detector::Noise lighting(seed, 12345);
@@ -174,7 +189,7 @@ int main(int argc, char** argv){
         const auto pose_at = [&](T shift){
             racing::Pose<T> pose;
             T orientation[4];
-            exposure_pose(device, s, 100*(airframe::VIDEO_DELAY - (T)render_seconds) + shift, pose.position, orientation);
+            exposure_pose(device, s, 100*(video_delay - (T)render_seconds) + shift, pose.position, orientation);
             racing::quaternion_to_matrix(orientation, pose.rotation);
             return pose;
         };

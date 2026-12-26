@@ -1,13 +1,13 @@
 """Flies the real `fly` binary against `simulate_link` in real time.
 
-python3 tests/loopback.py build-directory policy.tar detector.tar output-directory [room] [seed] [laps] [errors] [smoothness] [crossings] [pace]
+python3 tests/loopback.py build-directory policy.tar detector.tar output-directory [room] [seed] [laps] [errors] [smoothness] [crossings] [pace] [aircraft]
 
-laps 0 hovers until the video ends; laps "manual" makes a hop with the sticks of a simulated radio (--manual), laps "unplug" disconnects that radio in the air, "test" hops with --test-inputs; errors 0 to 1 widens the model errors as in src/stress.h
+laps 0 hovers until the video ends; laps "manual" makes a hop with the sticks of a simulated radio (--manual), laps "unplug" disconnects that radio in the air, "test" hops with --test-inputs; errors 0 to 1 widens the model errors as in src/stress.h; aircraft is the preset the simulated one comes from, robust or measured
 """
 import os, subprocess, sys, threading, time
 
 build, policy, detector, output = map(os.path.abspath, sys.argv[1:5])
-room, seed, laps, errors, smoothness, crossings, pace = (sys.argv[5:] + ["170", "1", "5", "0", "0.5", "0", "1"][len(sys.argv) - 5:])[:7]
+room, seed, laps, errors, smoothness, crossings, pace, preset = (sys.argv[5:] + ["170", "1", "5", "0", "0.5", "0", "1", "robust"][len(sys.argv) - 5:])[:8]
 os.makedirs(output, exist_ok=True)
 radio = os.path.join(output, "radio")
 controller = os.path.join(output, "controller")
@@ -22,7 +22,7 @@ layout = radio + "-layout.txt"
 for old in (layout, os.path.join(output, "flight.csv")): # `fly` does not overwrite a recording
     if os.path.exists(old):
         os.remove(old)
-aircraft = subprocess.Popen([f"{build}/simulate_link", radio, room, seed, "60"] + ([errors] if float(errors) > 0 else []), stdout=subprocess.PIPE)
+aircraft = subprocess.Popen([f"{build}/simulate_link", radio, room, seed, "60", errors, preset], stdout=subprocess.PIPE)
 while not os.path.exists(layout):
     time.sleep(0.05)
 time.sleep(1)
