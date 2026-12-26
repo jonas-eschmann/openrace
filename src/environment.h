@@ -147,6 +147,7 @@ namespace rl_tools::racing{
         T draughts = 1; // scales the part of these errors that is moving air
         T speed_limit = SPEC::TASK::SPEED_LIMIT;
         T smoothest = 1; // upper end of the smoothness that is sampled
+        T crash = 1; // scales what a crash costs in the race
         T caution = 1; // scales what crashing and losing the position cost
         const State* finishes = nullptr; // recorded by test_race: complete states at the end of a race, where most episodes of the stop task begin
         int n_finishes = 0;
@@ -882,7 +883,7 @@ namespace rl_tools{
         const T over = math::max(device.math, norm(device, next.vehicle.body.linear_velocity) - env.speed_limit, (T)0);
         const T close = math::max(device.math, SPEC::VEHICLE::RADIUS + TASK::CLEARANCE_MARGIN - next.nearest, (T)0)/TASK::CLEARANCE_MARGIN;
         const T progress = norm(device, before) - (next.target != state.target ? (T)0 : norm(device, after));
-        return TASK::PROGRESS*progress - TASK::COMMAND_CHANGE*change - SPEC::DT*(TASK::BODY_RATE*rate + TASK::OVERSPEED*over*over + TASK::CLEARANCE*close*close + env.caution*TASK::UNCERTAINTY*math::min(device.math, uncertainty(device, next.estimator), (T)1)) - (next.crashed ? env.caution*TASK::CRASH : (T)0);
+        return TASK::PROGRESS*progress - TASK::COMMAND_CHANGE*change - SPEC::DT*(TASK::BODY_RATE*rate + TASK::OVERSPEED*over*over + TASK::CLEARANCE*close*close + env.caution*TASK::UNCERTAINTY*math::min(device.math, uncertainty(device, next.estimator), (T)1)) - (next.crashed ? env.caution*env.crash*TASK::CRASH : (T)0);
     }
     template <typename DEVICE, typename SPEC, typename RNG>
     RL_TOOLS_FUNCTION_PLACEMENT bool terminated(DEVICE&, racing::Environment<SPEC>&, racing::EnvironmentParameters<SPEC>&, const racing::EnvironmentState<SPEC>& state, RNG&){

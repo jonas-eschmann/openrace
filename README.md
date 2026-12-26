@@ -1,32 +1,5 @@
 # Autonomous whoop racing: NewBeeDrone Hummingbird V4 around four pop-up gates
 
-Analog video in, stick commands out, both on the ground station. Nothing on the aircraft changes except the Betaflight settings below.
-
-```
-T4U v3 + kepyur --raw frames--> lens correction -> CNN: 32 marks on the gates -> Kalman filter -> MLP policy -> CRSF over USB -> ELRS -> Betaflight (acro)
-                                                                                 ^                    |
-                                                                                 +--- sent commands --+
-```
-
-The video link carries no IMU data, so the filter predicts with the commands that were sent and corrects with the marks. It runs 40 ms in the past, where the newest frame was exposed, and replays the commands since then. The policies never see an image. One takes off and hovers, another one races; a third one stops after the last lap, and a model-based controller lands.
-
-| Part | File |
-|---|---|
-| Course, route, flyable volume | `src/course.h` |
-| Model of the aircraft and its randomisation, by preset | `src/presets.h`, `src/vehicle.h` |
-| Reward, speed limit, disturbances, detector error model | `src/environment.h` |
-| Mark association and filter | `src/estimator.h` |
-| Detector and its rendered training data | `src/detector*.h`, `src/scene.h`, `src/rooms.h`, `src/train_detector.cu` |
-| Policy training (PPO), the same program for race and hover | `src/training_config.h`, `src/train_policy.cu` |
-| Model errors the hover policy is trained and tested with | `src/stress.h` |
-| Search for the position after the filter used wrong marks | `src/relocate.h` |
-| Take-off, race, landing, abort rules | `src/pilot.h` |
-| Everything to be measured on the real link | `src/airframe.h` |
-| Flight program | `src/fly.cu` |
-| Reading an EdgeTX radio for manual flights | `src/sticks.h` |
-| Video receiver and its bring-up tool | `src/video.*`, `src/receive_video.cpp` |
-| Video or live view of what the estimator saw and believed | `visualize_flight.py` |
-| Presentation video: onboard picture with marks and gate model next to a 3D view | `visualize_race.py` |
 
 ## Train
 
@@ -35,7 +8,6 @@ RLtools is pinned as a submodule: `git submodule update --init external/rl-tools
 ```bash
 CUDACXX=/usr/local/cuda/bin/nvcc cmake -S . -B /vm/data/drone-racing/build -DCMAKE_BUILD_TYPE=Release
 make -C /vm/data/drone-racing/build -j5 train_detector train_policy train_hover fly simulate_link test_simulator test_flight test_hover evaluate_rendered evaluate_photos
-export CONTA_SEARCH_PATH=/data/conta-shards/procthor
 ./train.sh /vm/data/drone-racing/build /vm/data/drone-racing/final/1 1
 ```
 
@@ -76,8 +48,6 @@ python visualize_race.py data/drone-racing/final/10/race/r1-4 survey/layout.txt 
 
 ## Video through an MT7921AU WiFi adapter
 
-`receive_video` replaces the T4U v3 and `kp_live`: BirriaSDR (`external/BirriaSDR`) turns the adapter into a radio receiver, the decoder of kepyur (`external/kepyur`, GPL-2.0) makes pictures of its samples. Received the Hummingbird at 5800 MHz (F4) from close by with 60 pictures per second and no lost samples; not tested in flight. The adapter must never have been claimed by the kernel driver since it was plugged in, because the driver's firmware stays loaded:
-
 ```bash
 echo "blacklist mt7921u" | sudo tee /etc/modprobe.d/blacklist-mt7921u.conf
 sudo cp external/BirriaSDR/tools/99-birriasdr.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules
@@ -93,8 +63,6 @@ $B/build/fly $F/policy.tar $F/detector.tar survey/layout.txt - 0 $B/look/1 --vid
 ```
 
 ## Bring-up
-
-Do these in order, each before the first powered flight that depends on it. The values in the code marked ASSUMED are placeholders until then.
 
 1. **Betaflight.** Acro mode, arm switch on AUX1, and rates that match `src/airframe.h`:
    ```
@@ -120,7 +88,7 @@ Do these in order, each before the first powered flight that depends on it. The 
    ```
    Props off: check in the Receiver tab that `fly` moves the channels in the right direction (roll right, nose down and yaw right are above 1500) and that stopping `fly` disarms.
 2. **Radio.** `CRSF_BAUD` and the channel order in `src/airframe.h` fit a RadioMaster Ranger Nano set up as in [jonas-eschmann/elrs](https://github.com/jonas-eschmann/elrs). Set the receiver's failsafe to drop.
-3. **Survey.** Clear the floor within 1.2 m in x and 0.9 m in y of the box. Photograph the assembled box and run `survey/photo_survey.py`, then write one line per gate to `survey/layout.txt`. A box within 3 cm and 4 degrees of the present one needs no retraining. The scale assumes gates 58 cm wide: measure one.
+3. **Survey.** Clear the floor within 1.2 m in x and 0.9 m in y of the box. Photograph the assembled box and run `survey/photo_survey.py`, then write one line per gate to `survey/layout.txt`.
 4. **Camera.** Set the camera to about 25 degrees. Measure the lens with a checkerboard, then the tilt with the aircraft standing flat and still on one or two measured spots, a few seconds on each:
    ```bash
    PY="uv run --no-project --with numpy --with scipy --with opencv-python python"
@@ -129,16 +97,15 @@ Do these in order, each before the first powered flight that depends on it. The 
    $B/build/fly $F/policy.tar $F/detector.tar survey/layout.txt - 0 $B/calibration/1 --video 5800
    $PY survey/calibrate_camera.py survey/layout.txt placements.txt --lens-known
    ```
-   `-` means that nothing is transmitted. Copy the tilt to `src/camera.h`. Retrain the policies if it changes by more than 2 degrees, and the detector if it is more than 5 degrees from the 25 it was trained with.
+   `-` means that nothing is transmitted. Copy the tilt to `src/camera.h`. 
 5. **Video delay.** Only the time from a command to the picture that shows its effect matters, the sum of `COMMAND_DELAY` and `VIDEO_DELAY`. Step 6 measures it.
-6. **Aircraft.** Fly by hand (step 7) and fit thrust, motor lag, drag, the rate-loop response (`rate_p`, `rate_d`) in `src/presets.h` and the delay to commands and marks of the recording; none of them is published. Then retrain the policies. The present values come from three flights by hand and 2 minutes of hover: a turn is visible 30 to 45 ms after its command, the thrust follows the throttle with a lag of 40 ms upwards and 60 ms downwards, hovering takes 32 to 33 % throttle, and around it the thrust changes by 35 m/s^2 per unit of throttle. The filter needs these values as much as the policy: with 27 m/s^2 and a lag of 17 ms it made the hover bounce by 5 cm at 1.8 Hz, with a delay in place of the slow motors by 2 cm at 4 Hz. The simulator reproduces both.
+6. **Aircraft.** Fly by hand (step 7) and fit thrust, motor lag, drag, the rate-loop response (`rate_p`, `rate_d`) in `src/presets.h` and the delay to commands and marks of the recording; none of them is published. Then retrain the policies. 
 7. **By hand.** An EdgeTX radio in USB joystick mode flies the aircraft through `fly`, which records video, commands and the estimate; the policies do nothing. Every flight gets a folder of its own: if the given one holds a flight, a number is added. Turn off the internal and external RF of the radio model: two transmitters must not compete for the receiver. Channels 1 to 4 are roll, pitch, throttle and yaw, the arm switch is channel 5 (`--arm-axis` picks another axis, counted from 0):
    ```bash
    $B/build/fly $F/policy.tar $F/detector.tar survey/layout.txt /dev/ttyUSB0 0 $B/manual/1 --video 5800 --manual auto
    ```
-   Start on the marked spot and wait for the position and the radio link (about 6 s); moving the switch then starts the motors, moving it back stops them and ends `fly`. It only starts at zero throttle, at once or not at all. Unplugging the radio, leaving its joystick mode and Ctrl+C also stop the motors; losing the video or the position does not. `--test-inputs 5` adds small quick inputs while the switch on axis 5 (channel 6) is up, to measure the response of the aircraft. `--start 0.95,0,180` starts on the opposite side of the box, facing it. `NO RADIO LINK` that stays: the module has gone into its WiFi mode, plug it in again and start `fly` right away. Acro only, with the default rates of Betaflight (70 deg/s around the centre, 670 at most) and 60 % throttle at full stick, both in `src/sticks.h`; the rates set on the aircraft stay as they are. Stay between 25 and 50 cm: higher up few marks are in view, and touching the floor confuses the filter.
-8. **Hover.** Run `fly` with `laps` = 0: it takes off from the floor at (-0.95, 0), facing the box, and hovers until the button is released, then drops. Compare `flight.csv` with a tape measure.
-   Then **through the box, slowly**: `--crossings 1` flies in forwards from the door side, turns around over the middle and leaves backwards towards the desk, where it hovers until the button is released; 2 comes back (`COURSE::shuttle`, 16 s per crossing). The camera always looks at the box: flown straight through, it sees no mark from the far gate on. `--pace 2` flies it twice as fast; in simulation that fails as rarely as 1, 2.5 begins to lose clearance. The hover policy does it, following a moving reference; outside, the reference waits when the aircraft is more than 10 cm away from it.
+   Start on the marked spot ((-0.95, 0, 0), FLU/NWU coordinate frame centered at the gate cube) 
+8. **Hover.** Run `fly` with `laps` = 0: it takes off from the floor at (-0.95, 0), facing the box, and hovers until the button is released, then drops. 
 9. **Race.** One lap, then more. It flies only while the right shoulder button of a game controller is held, and releasing it cuts the motors at once, also in the air. `fly` does not start without a controller. **Ctrl+C also cuts the motors.** They are also cut when the position is uncertain by more than 0.3 m, no gate has been recognised for 0.6 s, the aircraft leaves the flyable volume or the video ends.
 
 After the first flights, replace the detector error model in `src/environment.h` (misses, outliers, dropouts per second and their length) by what `marks.csv` and `flight.csv` show.
@@ -147,21 +114,15 @@ After the first flights, replace the detector error model in `src/environment.h`
 
 ### Presets
 
-`src/presets.h` holds what we believe about the aircraft: the model that filter and simulator share, and how far the real one may be from it while a policy trains. A preset lists only what it changes in the one before, and which flights justify it. A new one is added for a major step, not for every fit.
+`src/presets.h` holds what we believe about the aircraft: the model that filter and simulator share, and how far the real one may be from it while a policy trains. A preset lists only what it changes in the one before, and which flights justify it. 
 
 | Step | Commit | What changed |
 |---|---|---|
-| Guess | `8aa70e7` | Constants of similar aircraft, nothing flown |
-| First flights by hand | `236c5a9` | Thrust, lag and rate loop fitted; hovers, but bounces |
-| Hovers fitted | `565fc12` | Thrust against throttle and slow motors; hover is smooth |
 | `Robust` | | The same model with wide ranges, everything up to `final/10`. Hover and stop policies stay here, and new tasks start here |
 | `Measured` | | Drag 1.35 instead of 0.9, command to picture 22 instead of 30 ms, narrower drag, thrust, lag, rate and delay; 18 race flights |
+| `Rotor` | | Drag 1.25 at hover thrust that grows with the motor speed, because ducts and propellers brake the air they take in; 9 race flights at up to 3 m/s |
 
 - A policy file carries the name of its preset. `fly`, `test_race` and `test_flight` read it and continue as `fly-measured` and so on, because the filter needs the same model. Files without a name are `robust`.
-- `test_race POLICY FLIGHTS LAPS SEED measured` and the last argument of `tests/loopback.py` choose the preset of the simulated aircraft, whatever that of the policy. `measured` tells how a policy does on this aircraft, `robust` (the default) what it costs if the measurement is wrong or the aircraft has changed. Then go back to a `robust` policy and fit again.
-- Draughts, detector faults, gate positions and camera angle depend on the day or the room. They are not part of a preset and are not tightened.
-
-`tools/fit_aircraft.py survey/layout.txt FLIGHTS...` fits the model to recorded races. It predicts half a second at a time from the recorded commands and compares with the marks in the pictures, without the filter. On simulated flights it finds the drag 0.09 too high (within 0.06) and the delay 4 ms too short (within 5 ms) when only drag, delay and tilt are free. With all ten parameters free it cannot tell delay, lag and rate gains apart; on flights that were not fitted, drag, delay and tilt bring most of the improvement (mark error 1.335 to 1.154, all ten: 1.121).
 
 ### Training
 
@@ -213,6 +174,19 @@ Both have a new `stop.tar`. With the old one most failures at 3.5 m/s were in th
 The landing cut the motors when its reference had reached the floor, in 6 to 7 % of these simulated flights with the aircraft still more than 12 cm up. The reference now waits for the aircraft (0 to 0.4 %), and `test_race` no longer counts that as landed; the tables up to here do.
 
 Going on from `final/14` gave 2.7 s, but 3 to 7 % failures at 50 %; at 4.0 m/s 2.5 s and 5 %, half of them still in the stop.
+
+With constant drag, single flights from `final/8` to `final/14` are off by -25 to +16 %; with drag that follows the motor speed (`Rotor`, `DRAG_POWER`) by -5 to +8 %. Its lap times are 3.35, 2.98 and 2.74 s for `final/12` to `final/14`, the real aircraft flew 3.31, 2.95 and 2.73 s. On simulated flights the fit finds the drag within about 15 % and the growth of a single flight only roughly.
+
+Training with `Rotor` from `final/14` at 3.5 m/s did not beat it. Options: `--crash` (cost of a crash, times 20) and `--iterations`. 1000 flights of three laps with `rotor` aircraft, draughts at 35 %, all other errors at 50 and 75 %, stop of `final/14`:
+
+| Policy | Lap | 50 % | 75 % |
+|---|---|---|---|
+| `final/14` | 2.75 s | 1.3 % | 5.0 % |
+| crash 1, 1000 iterations, best of 3 | 2.70 s | 4.5 % | 12.9 % |
+| crash 3, 4000 iterations, best of 2 | 2.71 s | 2.7 % | 8.9 % |
+| crash 6, 4000 iterations | 2.95 s | 0.2 % | 3.5 % |
+
+What limits it are the marks and not the aircraft. Of the failures of `final/14` at 75 % (4.9 %), 1.0 % remain without additional detector faults, 3.0 % without errors of the camera mount and 3.3 % without errors of the survey; without errors of thrust, lag, rate or drag there are as many as before.
 
 Earlier results, with an aircraft model that has since been replaced and without model errors:
 

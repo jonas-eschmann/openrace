@@ -13,7 +13,7 @@
 #include <thread>
 #include <vector>
 
-// test_race policy.tar [flights] [laps] [seed] [robust|measured] [finishes]: robust or measured is the preset the simulated aircraft come from, finishes a file for the states at the end of the races (train_stop --finishes); take-off, race and landing of the ground-station code with the model errors of src/stress.h
+// test_race policy.tar [flights] [laps] [seed] [robust|measured|rotor] [finishes]: robust, measured or rotor is the preset the simulated aircraft come from, finishes a file for the states at the end of the races (train_stop --finishes); take-off, race and landing of the ground-station code with the model errors of src/stress.h
 using namespace config;
 struct Flight{
     std::string end = "timeout";
@@ -85,13 +85,13 @@ Flight fly(DEVICE& device, pilot::Pilot& p, stress::Scenario& s, int laps, RNG& 
 int main(int argc, char** argv){
     using namespace rl_tools;
     if(argc < 2){
-        std::fprintf(stderr, "Usage: %s policy.tar [flights] [laps] [seed] [robust|measured] [finishes]\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s policy.tar [flights] [laps] [seed] [robust|measured|rotor] [finishes]\n", argv[0]);
         return 2;
     }
     preset::follow(argv, argv[1]);
     const int flights = argc > 2 ? std::atoi(argv[2]) : 400, laps = argc > 3 ? std::atoi(argv[3]) : 1, first = argc > 4 ? std::atoi(argv[4]) : 1000;
     const std::string aircraft = argc > 5 ? argv[5] : "robust";
-    if(aircraft != "robust" && aircraft != "measured"){
+    if(!racing::presets::with<T>(aircraft, [](auto){})){
         std::fprintf(stderr, "unknown aircraft %s\n", aircraft.c_str());
         return 2;
     }
@@ -128,7 +128,9 @@ int main(int argc, char** argv){
                 for(int flight = thread_i; flight < flights; flight += n_threads){
                     init(device, rng, first + flight);
                     stress::Scenario scenario;
-                    aircraft == "measured" ? stress::sample<racing::presets::Measured<T>>(device, scenario, level, rng) : stress::sample(device, scenario, level, rng);
+                    racing::presets::with<T>(aircraft, [&](auto preset){
+                        stress::sample<decltype(preset)>(device, scenario, level, rng);
+                    });
                     results[flight] = fly(device, p, scenario, laps, rng);
                 }
                 free(device, p);
