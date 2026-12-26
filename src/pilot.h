@@ -11,9 +11,12 @@ namespace pilot{
     enum class Phase{ GROUND, SPOOL, HOVER, RACE, RETURN, LAND, OFF, MANUAL }; // MANUAL: a person flies, the filter only follows
     constexpr const char* NAMES[] = {"ground", "spool", "hover", "race", "return", "land", "off", "manual"};
     constexpr T GROUND_HEIGHT = 0.03, CLIMB = 0.4, DESCENT = 0.3, ARM_SECONDS = 0.4, SPOOL_SECONDS = 0.4;
+    constexpr T CERTAIN = 0.1; // m
     constexpr T LOST_UNCERTAINTY = 0.3, ARENA_MARGIN = 0.25; // beyond these the motors are cut
     constexpr int MAX_TICKS_WITHOUT_MARKS = 60;
     constexpr int SETTLED_TICKS = 60;
+    constexpr T FLOOR_TOLERANCE = 0.08;
+    constexpr int MAX_MISFITS = 30; // frames on the floor with an implausible match until the search starts again
     constexpr T LIFTING = 0.75, RESTING = 0.25; // share of the weight that the thrust carries when a manual flight begins and ends
     constexpr int RESTING_TICKS = 30;
 
@@ -24,9 +27,11 @@ namespace pilot{
         racing::Trace<T> trace;
         Phase phase;
         int ticks, settled, without_marks, passed, laps;
+        int crossings = 0;          // of the box along COURSE::shuttle before it hovers on; an odd number ends on the other side
         int misfits;                // consecutive frames that the estimate explains badly
         int untrusted, relocations; // ticks since a frame was explained well
         T trusted[3];               // position at that frame
+        T standing[4];              // where the search for the position begins: x, y, z, heading
         T reference[3], integral[3]; // the integral removes the drift a camera tilt error causes
         actor::FORWARD<1> policy;
         actor::FORWARD<1>::Buffer<> buffer;
@@ -35,7 +40,6 @@ namespace pilot{
         bool learned_hover = false; // use hover_policy instead of the position controller to take off and hover
         bool manual = false;
         T sticks[4] = {0, 0, 0, 0}; // commands of the person
-        T reference_velocity[3];
         HOVER_ACTOR hover_policy;
         HOVER_ACTOR::Buffer<> hover_buffer;
         rl_tools::Tensor<rl_tools::tensor::Specification<T, TI, HOVER_ACTOR::INPUT_SHAPE>> hover_observation;
@@ -64,6 +68,16 @@ namespace rl_tools{
         free(device, p.observation);
         free(device, p.action);
     }
+    template <typename DEVICE>
+    void search_from_start(DEVICE& device, pilot::Pilot& p){
+        auto& e = p.tracker.estimator;
+        racing::reset_covariance(e, (config::T)3);
+        for(int i = 0; i < 3; i++){
+            e.mean.position[i] = p.standing[i];
+        }
+        racing::euler_to_quaternion(device, p.standing[3], (config::T)0, (config::T)0, e.mean.orientation);
+        p.misfits = 0;
+    }
     // the aircraft stands on the floor and looks at the box, by default below the hover point; start: x, y [m], heading [degrees]
     template <typename DEVICE>
     void init(DEVICE& device, pilot::Pilot& p, const racing::Layout<config::T, config::COURSE::GATES>& layout, int laps, const config::T* start = nullptr){
@@ -75,11 +89,11 @@ namespace rl_tools{
         p.ticks = p.settled = p.without_marks = p.passed = p.misfits = p.untrusted = p.relocations = 0;
         p.laps = laps;
         auto& e = p.tracker.estimator;
-        racing::reset_covariance(e, (T)3);
         for(int i = 0; i < 3; i++){
-            p.reference[i] = e.mean.position[i] = i == 2 ? pilot::GROUND_HEIGHT : start ? start[i] : COURSE::start(i);
+            p.reference[i] = p.standing[i] = i == 2 ? pilot::GROUND_HEIGHT : start ? start[i] : COURSE::start(i);
         }
-        racing::euler_to_quaternion(device, racing::radians(device, start ? start[2] : COURSE::start(3)), (T)0, (T)0, e.mean.orientation);
+        p.standing[3] = racing::radians(device, start ? start[2] : COURSE::start(3));
+        search_from_start(device, p);
         e.mean.thrust_scale = 1;
         for(auto& past: p.tracker.actions){
             past[0] = (0 - (T)0.3)/(T)0.7;
@@ -119,10 +133,11 @@ namespace rl_tools{
         command[3] = math::clamp(device.math, YAW_GAIN*turn, -yaw_rate, yaw_rate);
     }
     template <typename DEVICE, typename RNG>
-    void hover(DEVICE& device, pilot::Pilot& p, const config::T goal[3], config::T uncertainty, config::T command[4], RNG& rng){
+    void hover(DEVICE& device, pilot::Pilot& p, config::T uncertainty, config::T command[4], RNG& rng){
         using namespace config;
-        racing::advance_reference<HOVER_SPEC>(device, goal, p.tracker.estimate.position, p.reference, p.reference_velocity, p.integral);
-        racing::write_hover_observation<HOVER_SPEC>(device, p.tracker.estimate, p.reference, p.reference_velocity, p.integral, uncertainty, p.tracker.actions, p.smoothness, [&](int i, T value){
+        auto& s = p.tracker;
+        racing::follow_path<ENVIRONMENT_SPEC>(device, s, s.path < 0 ? (T)-1 : p.crossings*COURSE::CROSSING_SECONDS - COURSE::REST_SECONDS);
+        racing::write_hover_observation<HOVER_SPEC>(device, s.estimate, s.reference, s.reference_velocity, s.integral, uncertainty, s.actions, p.smoothness, s.heading, s.heading_rate, [&](int i, T value){
             set(device, p.hover_observation, value, 0, 0, i);
         });
         evaluate(device, p.hover_policy, p.hover_observation, p.action, p.hover_buffer, rng, Mode<mode::Evaluation<>>{});
@@ -130,7 +145,7 @@ namespace rl_tools{
         for(TI i = 0; i < 4; i++){
             output[i] = get(device, p.action, 0, 0, i);
         }
-        racing::hover_action<HOVER_SPEC::TASK>(device, output, action);
+        racing::hover_action<HOVER_SPEC::TASK, VEHICLE>(device, output, s.heading_rate, action);
         racing::action_to_command<VEHICLE>(device, action, command);
     }
     // One 100 Hz tick. n_detections < 0: no frame was due. Returns whether the aircraft shall stay armed.
@@ -150,6 +165,13 @@ namespace rl_tools{
             // standing still is a better motion model than the flight dynamics
             if(n_detections >= 0){
                 s.marks_used = racing::update<CAMERA, COURSE>(device, e, p.layout, p.mount, detections, n_detections, &p.trace);
+                // a wrong match can look certain, but it explains few marks or floats above the floor
+                const bool plausible = s.marks_used*2 > n_detections && math::abs(device.math, e.mean.position[2] - pilot::GROUND_HEIGHT) < pilot::FLOOR_TOLERANCE;
+                p.misfits = plausible ? 0 : p.misfits + 1;
+                if(p.phase == Phase::GROUND && p.misfits > pilot::MAX_MISFITS){
+                    search_from_start(device, p);
+                    p.settled = 0;
+                }
             }
             for(int i = 0; i < 3; i++){
                 e.mean.velocity[i] = e.mean.rate[i] = e.mean.rate_acceleration[i] = 0;
@@ -178,9 +200,9 @@ namespace rl_tools{
                 p.trusted[i] = e.mean.position[i];
             }
         }
-        p.without_marks = n_detections >= 0 && s.marks_used >= 3 ? 0 : p.without_marks + 1;
         const auto& m = s.estimate;
         const T uncertainty = racing::uncertainty(device, e);
+        p.without_marks = n_detections >= 0 && (s.marks_used >= 3 || (s.marks_used > 0 && uncertainty < pilot::CERTAIN)) ? 0 : p.without_marks + 1; // inside the box there are often only one or two, which keep a good estimate good
         p.ticks++;
         const T box_yaw = math::atan2(device.math, -m.position[1], -m.position[0]); // looking at the box keeps the marks in view
         command[0] = command[1] = command[2] = command[3] = 0;
@@ -195,12 +217,14 @@ namespace rl_tools{
         }
         switch(p.phase){
             case Phase::GROUND:
-                p.settled = uncertainty < (T)0.06 && p.without_marks < 20 ? p.settled + 1 : 0;
+                p.settled = uncertainty < (T)0.06 && p.without_marks < 20 && p.misfits < 10 ? p.settled + 1 : 0;
                 if(go && p.settled > pilot::SETTLED_TICKS){
                     for(int i = 0; i < 3; i++){
-                        p.integral[i] = 0;
-                        p.reference[i] = m.position[i];
+                        p.integral[i] = s.integral[i] = 0;
+                        p.reference[i] = s.reference[i] = m.position[i];
                     }
+                    s.path = -1;
+                    s.heading = COURSE::start(3);
                     enter(Phase::SPOOL);
                 }
                 break;
@@ -225,8 +249,7 @@ namespace rl_tools{
                 T climb = 0, distance = 0;
                 const bool learned = p.learned_hover && p.phase == Phase::HOVER;
                 if(learned){
-                    const T goal[3] = {COURSE::start(0), COURSE::start(1), COURSE::start(2)};
-                    hover(device, p, goal, uncertainty, command, rng);
+                    hover(device, p, uncertainty, command, rng);
                 }
                 for(int i = 0; i < 3; i++){
                     const T gap = COURSE::start(i) - p.reference[i], limit = pilot::CLIMB*ENVIRONMENT_SPEC::DT;
@@ -242,6 +265,9 @@ namespace rl_tools{
                 if(p.settled > pilot::SETTLED_TICKS){
                     if(p.phase == Phase::RETURN){
                         enter(Phase::LAND);
+                    }
+                    else if(p.crossings > 0){
+                        s.path = math::max(device.math, s.path, (T)0);
                     }
                     else if(p.laps > 0){
                         s.estimated_target = 0;

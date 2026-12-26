@@ -22,11 +22,11 @@ namespace stress{
     }
     struct Result{
         std::string end = "hovering";
-        T settled_error = 0, worst_error = 0, estimate_error = 0, speed = 0, seconds = 0, shaking = 0;
+        T settled_error = 0, worst_error = 0, estimate_error = 0, speed = 0, seconds = 0, shaking = 0, clearance = 1;
     };
-    // from the floor through take-off and `seconds` of hover, as with `fly` and laps = 0
+    // from the floor through take-off and `seconds` of flight, as with `fly` and laps = 0; with crossings of the box it has to finish them
     template <typename DEVICE, typename RNG>
-    Result fly(DEVICE& device, pilot::Pilot& p, Scenario& s, T seconds, RNG& rng){
+    Result fly(DEVICE& device, pilot::Pilot& p, Scenario& s, T seconds, RNG& rng, int crossings = 0){
         using namespace rl_tools;
         Result result;
         ENVIRONMENT::State state;
@@ -38,6 +38,7 @@ namespace stress{
         };
         ground::place(device, stand, state, COURSE::start(0) + uniform((T)0.05), COURSE::start(1) + uniform((T)0.05), uniform((T)0.12));
         init(device, p, s.parameters.surveyed, 0);
+        p.crossings = crossings;
         T command[4] = {0, 0, 0, 0};
         int airborne = 0, counted = 0;
         T last[3] = {0, 0, 0};
@@ -55,7 +56,8 @@ namespace stress{
             airborne += stand.airborne;
             T error = 0, miss = 0;
             for(int i = 0; i < 3; i++){
-                error += (body.position[i] - COURSE::start(i))*(body.position[i] - COURSE::start(i));
+                const T target = p.phase == pilot::Phase::HOVER && p.learned_hover ? p.tracker.reference[i] : COURSE::start(i);
+                error += (body.position[i] - target)*(body.position[i] - target);
                 miss += (body.position[i] - p.tracker.estimate.position[i])*(body.position[i] - p.tracker.estimate.position[i]);
             }
             T acceleration = 0;
@@ -75,6 +77,7 @@ namespace stress{
             result.seconds = airborne*ENVIRONMENT_SPEC::DT;
             high = high || body.position[2] > (T)0.15;
             // the real obstacles, not the smaller volume the policies are trained to stay in: gates, door, desk, fridge, bed
+            result.clearance = std::min(result.clearance, state.nearest);
             if(state.nearest < VEHICLE::RADIUS || body.position[0] < (T)-1.40 || body.position[0] > (T)1.70 || body.position[1] < (T)-0.95 || body.position[1] > (T)0.85){
                 result.end = "crash";
                 break;
@@ -96,6 +99,9 @@ namespace stress{
         }
         else if(airborne < limit && result.end == "hovering"){
             result.end = "timeout";
+        }
+        else if(crossings > 0 && result.end == "hovering" && p.tracker.path < crossings*COURSE::CROSSING_SECONDS - COURSE::REST_SECONDS){
+            result.end = "stopped on the way";
         }
         result.settled_error = std::sqrt(result.settled_error/std::max(1, counted));
         result.estimate_error = std::sqrt(result.estimate_error/std::max(1, counted));

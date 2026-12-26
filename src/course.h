@@ -56,6 +56,25 @@ namespace rl_tools::racing{
             constexpr T VALUES[] = {-0.95, 0, 0.35, 0};
             return VALUES[i];
         } // x, y, z, yaw of the hover the race begins from
+        // Slow way through the box for the hover policy: forwards through one gate, half a turn while it creeps over the middle, backwards through the opposite gate, and the same back.
+        // The camera always looks at the box: flown straight through, it sees no mark from the far gate on.
+        static constexpr T APPROACH_SECONDS = 5, TURN_SECONDS = 4, REST_SECONDS = 2, MIDDLE_HEIGHT = 0.29, TURN_FROM = 0.1; // the turn begins and ends this far from the middle: a little beyond it, the first camera direction shows only three marks
+        static constexpr T CROSSING_SECONDS = 2*APPROACH_SECONDS + TURN_SECONDS + REST_SECONDS; // the return begins after the next one
+        template <typename DEVICE>
+        RL_TOOLS_FUNCTION_PLACEMENT static void shuttle(DEVICE& device, T seconds, T position[3], T& heading){ // negative: waits at the start
+            const auto ease = [&](T s){
+                s = math::clamp(device.math, s, (T)0, (T)1);
+                return s*s*(3 - 2*s);
+            };
+            const int crossing = seconds > 0 ? (int)(seconds/CROSSING_SECONDS) : 0;
+            const T t = seconds > 0 ? seconds - crossing*CROSSING_SECONDS : (T)0;
+            const T in = ease(t/APPROACH_SECONDS), turn = ease((t - APPROACH_SECONDS)/TURN_SECONDS), out = ease((t - APPROACH_SECONDS - TURN_SECONDS)/APPROACH_SECONDS);
+            const T side = crossing % 2 ? -1 : 1, outside = 1 - in + out; // 1 at both ends, 0 in the middle
+            position[0] = side*((1 - in)*(start(0) + TURN_FROM) - TURN_FROM + 2*TURN_FROM*turn - out*(start(0) + TURN_FROM));
+            position[1] = start(1);
+            position[2] = MIDDLE_HEIGHT + (start(2) - MIDDLE_HEIGHT)*outside;
+            heading = start(3) + math::PI<T>*(crossing % 2 + turn);
+        }
         static constexpr int GATE_MARKS = 8;
         static constexpr int MARKS = REAL_GATES*GATE_MARKS;
     };

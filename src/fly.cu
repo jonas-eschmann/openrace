@@ -94,6 +94,7 @@ int main(int argc, char** argv){
     int arm_axis = airframe::ARM;
     int test_axis = -1;
     T smoothness = 0.5;
+    int crossings = 0;
     std::vector<T> from;
     for(; argc > 2; argc -= 2){
         const std::string option = argv[argc - 2];
@@ -116,6 +117,9 @@ int main(int argc, char** argv){
         else if(option == "--smoothness"){
             smoothness = std::stof(argv[argc - 1]);
         }
+        else if(option == "--crossings"){
+            crossings = std::stoi(argv[argc - 1]);
+        }
         else if(option == "--test-inputs"){
             test_axis = std::stoi(argv[argc - 1]);
         }
@@ -126,8 +130,8 @@ int main(int argc, char** argv){
             break;
         }
     }
-    if(argc != 7 || !(smoothness >= 0 && smoothness <= 1) || (!from.empty() && (from.size() != 3 || manual.empty()))){ // the policies only know the usual side
-        std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [--video MHz] [--smoothness 0..1] [--deadman auto|/dev/input/eventN] [--manual auto|/dev/input/eventN [--arm-axis N] [--start X,Y,HEADING] [--test-inputs AXIS]]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  --smoothness: of the hover, 0: holds the position tightly, 1: calmest but drifts in a draught, default 0.5\n  policy.tar: hover.tar, which takes off and hovers, has to lie next to it\n  --deadman: game controller whose right shoulder button must be held to fly, by default the only one connected\n  --manual: an EdgeTX radio in USB joystick mode flies, the policies and the game controller are not used; the motors run while the switch on axis N (default 4, channel 5) is up\n  --test-inputs: while the switch on this axis is up, small quick inputs are added in flight to measure the response\n  --start: where the aircraft stands in metres and degrees, for example 0.95,0,180 on the other side of the box; only with --manual\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until the button is released\n";
+    if(argc != 7 || crossings < 0 || (crossings > 0 && std::string(argv[5]) != "0") || !(smoothness >= 0 && smoothness <= 1) || (!from.empty() && (from.size() != 3 || manual.empty()))){ // the policies only know the usual side
+        std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [--video MHz] [--smoothness 0..1] [--crossings N] [--deadman auto|/dev/input/eventN] [--manual auto|/dev/input/eventN [--arm-axis N] [--start X,Y,HEADING] [--test-inputs AXIS]]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  --smoothness: of the hover, 0: holds the position tightly, 1: calmest but drifts in a draught, default 0.5\n  --crossings: with laps 0, fly slowly through the box this many times after the hover has settled: in forwards, half a turn in the middle, out backwards; an odd number ends hovering on the desk side\n  policy.tar: hover.tar, which takes off and hovers, has to lie next to it\n  --deadman: game controller whose right shoulder button must be held to fly, by default the only one connected\n  --manual: an EdgeTX radio in USB joystick mode flies, the policies and the game controller are not used; the motors run while the switch on axis N (default 4, channel 5) is up\n  --test-inputs: while the switch on this axis is up, small quick inputs are added in flight to measure the response\n  --start: where the aircraft stands in metres and degrees, for example 0.95,0,180 on the other side of the box; only with --manual\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until the button is released\n";
         return 2;
     }
     const std::string radio_path = argv[4];
@@ -154,6 +158,7 @@ int main(int argc, char** argv){
     racing::Layout<T, COURSE::GATES> layout;
     racing::load_layout(device, layout, argv[3]);
     init(device, *p, layout, laps, from.empty() ? nullptr : from.data());
+    p->crossings = crossings;
     const lens::Rectifier rectify;
     std::vector<unsigned char> frame(Receiver::SIZE), image(CAMERA::WIDTH*CAMERA::HEIGHT*3);
     struct Waiting{ // detections of a frame until it has the age the estimator assumes; the next frame can arrive before that
@@ -181,7 +186,7 @@ int main(int argc, char** argv){
     std::signal(SIGHUP, [](int){ interrupted = 1; }); // the terminal was closed
     enum{ FLIGHT, UPDATES, MARKS, VIDEO };
     Recorder recorder({log_path + "/flight.csv", log_path + "/updates.csv", log_path + "/marks.csv", log_path + "/onboard.rgb"});
-    recorder.write(FLIGHT, "t,phase,x,y,z,qw,qx,qy,qz,vx,vy,vz,uncertainty,thrust_scale,marks_used,passed,throttle,roll_rate,pitch_rate,yaw_rate,video_age,late\n");
+    recorder.write(FLIGHT, "t,phase,x,y,z,qw,qx,qy,qz,vx,vy,vz,uncertainty,thrust_scale,marks_used,passed,throttle,roll_rate,pitch_rate,yaw_rate,video_age,late,path,reference_x,reference_y,reference_z,reference_heading\n");
     recorder.write(UPDATES, "t,frame,prior_x,prior_y,prior_z,prior_qw,prior_qx,prior_qy,prior_qz,x,y,z,qw,qx,qy,qz,xx,yx,yy,zx,zy,zz\n"); // pose at the exposure of the frame before and after its marks were used, position covariance after
     recorder.write(MARKS, "t,u,v,class,std,mark\n");
     static Receiver receiver; // outlives main while its thread blocks in read
@@ -294,7 +299,12 @@ int main(int argc, char** argv){
         for(T v: {m.position[0], m.position[1], m.position[2], m.orientation[0], m.orientation[1], m.orientation[2], m.orientation[3], m.velocity[0], m.velocity[1], m.velocity[2], uncertainty, m.thrust_scale}){
             flight << "," << v;
         }
-        flight << "," << p->tracker.marks_used << "," << p->passed << "," << command[0] << "," << command[1] << "," << command[2] << "," << command[3] << "," << age << "," << late << "\n";
+        flight << "," << p->tracker.marks_used << "," << p->passed << "," << command[0] << "," << command[1] << "," << command[2] << "," << command[3] << "," << age << "," << late;
+        const auto& s = p->tracker;
+        for(T v: {s.path, s.reference[0], s.reference[1], s.reference[2], s.heading}){
+            flight << "," << v;
+        }
+        flight << "\n";
         recorder.write(FLIGHT, flight.str());
         if(use){
             auto& e = p->tracker.estimator;

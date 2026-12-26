@@ -32,6 +32,7 @@ namespace rl_tools::racing{
         static constexpr T ACCELERATION_NOISE = 0.35, RATE_NOISE = 4.0, RATE_NOISE_RELATIVE = 0.04, THRUST_NOISE = 0.04, ORIENTATION_NOISE = 0.02;
         static constexpr T ACCELERATION_NOISE_RELATIVE = 0.02;
         static constexpr T PIXEL_STD = 2.0;                 // floor that also absorbs layout and calibration error
+        static constexpr T LAYOUT_STD = 0.01;               // m by which a mark is not where the survey says
         static constexpr T GATE_CHI2 = 13.8;                // 2 dof, 0.1 %
         static constexpr T MAX_ASSOCIATION_DISTANCE = 26;   // pixels
         static constexpr T ALIGN_ABOVE_STD = 5;             // predicted pixel uncertainty that triggers the whole-frame alignment
@@ -409,7 +410,8 @@ namespace rl_tools::racing{
                         }
                     }
                 }
-                const T variance = P::PIXEL_STD*P::PIXEL_STD + d.std*d.std;
+                const T misplaced = CAMERA::FOCAL*inverse_depth*P::LAYOUT_STD; // much larger for the near marks inside the box
+                const T variance = P::PIXEL_STD*P::PIXEL_STD + d.std*d.std + misplaced*misplaced;
                 T S[3] = {variance, 0, variance}; // xx, xy, yy
                 for(int j = 0; j < 3; j++){
                     S[0] += H[0][j]*PH[s::POSITION + j][0] + H[0][3 + j]*PH[s::ORIENTATION + j][0];

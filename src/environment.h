@@ -39,7 +39,10 @@ namespace rl_tools::racing{
         static constexpr T THROTTLE_AUTHORITY = 0.5, RATE_AUTHORITY = 0.4; // share of the action range of the race policy
         static constexpr T REFERENCE_SPEED = 0.4, INTEGRAL_LIMIT = 0.5;
         static constexpr T LOST_UNCERTAINTY = 0.3;              // the pilot cuts the motors
-        static constexpr T FLOOR_START = 0.4, GROUND_HEIGHT = 0.03, AIRBORNE = 0.08;
+        static constexpr T CLEARANCE = 4.0, CLEARANCE_MARGIN = 0.08;
+        static constexpr T PATIENCE_NEAR = 0.1, PATIENCE_FAR = 0.25; // m behind the reference at which the way through the box slows down and stops
+        static constexpr T PATH_START = 0.5; // share of the episodes that begin on the way through the box
+        static constexpr T FLOOR_START = 0.25, GROUND_HEIGHT = 0.03, AIRBORNE = 0.08;
         static constexpr int EPISODE_STEP_LIMIT = 1000;
     };
     // what the trained detector does to the ideal marks; the numbers are what evaluate_rendered prints for flights in unseen rooms
@@ -98,6 +101,7 @@ namespace rl_tools::racing{
         T nearest;                              // smallest gate clearance during the last step
         stress::DisturbanceState<T> disturbance;
         T reference[3], reference_velocity[3], integral[3]; // only used by the hover task: metres, m/s, metres times seconds
+        T path, heading, heading_rate;          // of the reference: seconds along COURSE::shuttle, rad, rad/s
         bool airborne;
         bool crashed;
     };
@@ -265,23 +269,32 @@ namespace rl_tools::racing{
         }
         return n;
     }
-    // the same for the hover policy; everything horizontal is expressed in the heading of the box
+    // the same for the hover policy; everything horizontal is expressed in the heading of the reference, velocities and yaw rates relative to it: following a slow reference is then the same as hovering
     template <typename SPEC, typename DEVICE, typename T, typename SET>
-    RL_TOOLS_FUNCTION_PLACEMENT int write_hover_observation(DEVICE& device, const Motion<T>& m, const T reference[3], const T reference_velocity[3], const T integral[3], T uncertainty, const T actions[][4], T smoothness, SET&& write){
-        T R[9];
-        quaternion_to_matrix(m.orientation, R);
+    RL_TOOLS_FUNCTION_PLACEMENT int write_hover_observation(DEVICE& device, const Motion<T>& m, const T reference[3], const T reference_velocity[3], const T integral[3], T uncertainty, const T actions[][4], T smoothness, T heading, T heading_rate, SET&& write){
+        T world[9], R[9], turn[9];
+        quaternion_to_matrix(m.orientation, world);
+        euler_to_matrix(device, -heading, (T)0, (T)0, turn);
+        compose(turn, world, R);
+        T offset[3], speed[3], reference_speed[3], drift[3];
+        const T from_reference[3] = {m.position[0] - reference[0], m.position[1] - reference[1], m.position[2] - reference[2]};
+        rotate(turn, from_reference, offset);
+        const T relative[3] = {m.velocity[0] - reference_velocity[0], m.velocity[1] - reference_velocity[1], m.velocity[2] - reference_velocity[2]};
+        rotate(turn, relative, speed);
+        rotate(turn, reference_velocity, reference_speed);
+        rotate(turn, integral, drift);
         int n = 0;
         for(int i = 0; i < 3; i++){
-            write(n++, 4*math::clamp(device.math, m.position[i] - reference[i], (T)-0.5, (T)0.5));
+            write(n++, 4*math::clamp(device.math, offset[i], (T)-0.5, (T)0.5));
         }
         for(int i = 0; i < 3; i++){
-            write(n++, 2*m.velocity[i]);
+            write(n++, 2*speed[i]);
         }
         for(int i = 0; i < 9; i++){
             write(n++, R[i]);
         }
         for(int i = 0; i < 3; i++){
-            write(n++, m.rate[i]/3);
+            write(n++, (m.rate[i] - (i == 2 ? heading_rate : (T)0))/3);
         }
         for(int i = 0; i < 3; i++){
             write(n++, m.rate_acceleration[i]/100);
@@ -289,10 +302,10 @@ namespace rl_tools::racing{
         write(n++, (m.thrust_scale*m.acceleration - SPEC::VEHICLE::GRAVITY)/5);
         write(n++, uncertainty*10);
         for(int i = 0; i < 3; i++){
-            write(n++, 2*reference_velocity[i]);
+            write(n++, 2*reference_speed[i]);
         }
         for(int i = 0; i < 3; i++){
-            write(n++, 4*integral[i]);
+            write(n++, 4*drift[i]);
         }
         for(int age = 0; age < SPEC::HISTORY; age++){
             for(int i = 0; i < 4; i++){
@@ -303,16 +316,17 @@ namespace rl_tools::racing{
         return n;
     }
     // policy output -> the action the simulator and the filter use
-    template <typename TASK, typename DEVICE, typename T>
-    RL_TOOLS_FUNCTION_PLACEMENT void hover_action(DEVICE& device, const T output[4], T action[4]){
+    template <typename TASK, typename VEHICLE, typename DEVICE, typename T>
+    RL_TOOLS_FUNCTION_PLACEMENT void hover_action(DEVICE& device, const T output[4], T heading_rate, T action[4]){
         for(int i = 0; i < 4; i++){
             action[i] = (i == 0 ? TASK::THROTTLE_AUTHORITY : TASK::RATE_AUTHORITY)*math::clamp(device.math, output[i], (T)-1, (T)1);
         }
+        action[3] += heading_rate/VEHICLE::MAX_RATE;
     }
     // moves the reference towards the goal and integrates the remaining error
     template <typename SPEC, typename DEVICE, typename T>
     RL_TOOLS_FUNCTION_PLACEMENT void advance_reference(DEVICE& device, const T goal[3], const T position[3], T reference[3], T velocity[3], T integral[3]){
-        using TASK = typename SPEC::TASK;
+        using TASK = HoverTask<T>;
         const T limit = TASK::REFERENCE_SPEED*SPEC::DT;
         for(int i = 0; i < 3; i++){
             const T move = math::clamp(device.math, goal[i] - reference[i], -limit, limit);
@@ -320,6 +334,28 @@ namespace rl_tools::racing{
             velocity[i] = move/SPEC::DT;
             integral[i] = math::clamp(device.math, integral[i] + SPEC::DT*math::clamp(device.math, reference[i] - position[i], (T)-0.3, (T)0.3), -TASK::INTEGRAL_LIMIT, TASK::INTEGRAL_LIMIT);
         }
+    }
+    // moves the reference along the shuttle until `end`; it waits for an aircraft that lags behind or does not know its position
+    template <typename SPEC, typename DEVICE>
+    RL_TOOLS_FUNCTION_PLACEMENT void follow_path(DEVICE& device, EnvironmentState<SPEC>& state, typename SPEC::T end){
+        using T = typename SPEC::T;
+        using TASK = HoverTask<T>;
+        T gap[3], goal[3];
+        for(int i = 0; i < 3; i++){
+            gap[i] = state.reference[i] - state.estimate.position[i];
+        }
+        const T following = math::clamp(device.math, (TASK::PATIENCE_FAR - norm(device, gap))/(TASK::PATIENCE_FAR - TASK::PATIENCE_NEAR), (T)0, (T)1);
+        const T certain = math::clamp(device.math, 2 - uncertainty(device, state.estimator)/(T)0.1, (T)0, (T)1);
+        state.path = math::min(device.math, state.path + SPEC::DT*(state.path < 0 ? (T)1 : following*certain), end);
+        const T before = state.heading;
+        SPEC::COURSE::shuttle(device, state.path, goal, state.heading);
+        const T turned = state.heading - before;
+        state.heading_rate = math::atan2(device.math, math::sin(device.math, turned), math::cos(device.math, turned))/SPEC::DT;
+        // what the integral removes is mostly fixed to the aircraft (camera tilt, trim), so it turns with it
+        const T cosine = math::cos(device.math, turned), sine = math::sin(device.math, turned), x = state.integral[0], y = state.integral[1];
+        state.integral[0] = cosine*x - sine*y;
+        state.integral[1] = sine*x + cosine*y;
+        advance_reference<SPEC>(device, goal, state.estimate.position, state.reference, state.reference_velocity, state.integral);
     }
     template <typename SPEC>
     RL_TOOLS_FUNCTION_PLACEMENT void true_motion(const EnvironmentState<SPEC>& state, Motion<typename SPEC::T>& m){
@@ -469,7 +505,31 @@ namespace rl_tools{
         T position[3], velocity[3] = {0, 0, 0};
         if constexpr(SPEC::TASK::HOVER){
             using TASK = typename SPEC::TASK;
-            const bool floor = uniform(0, 1) < TASK::FLOOR_START;
+            const T kind = uniform(0, 1);
+            if(kind > 1 - TASK::PATH_START){
+                const T path = uniform(0, 2*COURSE::CROSSING_SECONDS);
+                T goal[3], ahead[3], heading, later;
+                COURSE::shuttle(device, path, goal, heading);
+                COURSE::shuttle(device, path + (T)0.1, ahead, later);
+                for(int i = 0; i < 3; i++){
+                    position[i] = goal[i] + uniform(-0.08, 0.08);
+                    velocity[i] = (ahead[i] - goal[i])*10 + uniform(-0.2, 0.2);
+                }
+                if(clearance<COURSE>(device, p.actual, position) < SPEC::VEHICLE::RADIUS + (T)0.03){
+                    for(int i = 0; i < 3; i++){
+                        position[i] = goal[i];
+                    }
+                }
+                start_from(device, env, p, state, position, velocity, heading + uniform(-0.2, 0.2), uniform(-0.1, 0.1), uniform(-0.1, 0.1), 0, (T)1, rng);
+                state.airborne = true;
+                state.path = path;
+                state.heading = heading;
+                for(int i = 0; i < 3; i++){
+                    state.reference[i] = goal[i];
+                }
+                return;
+            }
+            const bool floor = kind < TASK::FLOOR_START;
             for(int i = 0; i < 3; i++){
                 position[i] = COURSE::start(i) + (floor ? uniform(-0.06, 0.06) : uniform(-0.15, 0.15));
                 velocity[i] = floor ? (T)0 : uniform(-0.5, 0.5);
@@ -478,6 +538,8 @@ namespace rl_tools{
             const T tilt = floor ? (T)0 : (T)0.25;
             start_from(device, env, p, state, position, velocity, uniform(-0.2, 0.2), uniform(-tilt, tilt), uniform(-tilt, tilt), 0, (T)1, rng);
             state.airborne = !floor;
+            state.path = uniform(-15, floor ? -3 : 0); // waits before it sets off
+            state.heading = COURSE::start(3);
             for(int i = 0; i < 3; i++){
                 state.reference[i] = floor ? state.estimate.position[i] : COURSE::start(i) + uniform(-0.1, 0.1);
             }
@@ -658,7 +720,7 @@ namespace rl_tools{
         }
         if constexpr(SPEC::TASK::HOVER){
             const T output[4] = {a[0], a[1], a[2], a[3]};
-            hover_action<typename SPEC::TASK>(device, output, a);
+            hover_action<typename SPEC::TASK, typename SPEC::VEHICLE>(device, output, state.heading_rate, a);
         }
         simulate(device, p, next, a);
         if constexpr(SPEC::TASK::HOVER){
@@ -693,11 +755,7 @@ namespace rl_tools{
             next.estimated_target = next.target;
         }
         if constexpr(SPEC::TASK::HOVER){
-            T goal[3];
-            for(int i = 0; i < 3; i++){
-                goal[i] = SPEC::COURSE::start(i);
-            }
-            advance_reference<SPEC>(device, goal, next.estimate.position, next.reference, next.reference_velocity, next.integral);
+            follow_path<SPEC>(device, next, (T)1e6);
             next.crashed = next.crashed || uncertainty(device, next.estimator) > SPEC::TASK::LOST_UNCERTAINTY;
         }
         return SPEC::DT;
@@ -710,12 +768,15 @@ namespace rl_tools{
         if constexpr(TASK::HOVER){
             const auto& body = next.vehicle.body;
             T distance = 0, speed = 0, rate = 0, change = 0, R[9];
-            quaternion_to_matrix(body.orientation, R);
+            T world[9], turn[9];
+            quaternion_to_matrix(body.orientation, world);
+            euler_to_matrix(device, -next.heading, (T)0, (T)0, turn);
+            compose(turn, world, R);
             for(int i = 0; i < 3; i++){
-                const T e = body.position[i] - next.reference[i], v = body.linear_velocity[i] - next.reference_velocity[i];
+                const T e = body.position[i] - next.reference[i], v = body.linear_velocity[i] - next.reference_velocity[i], w = body.angular_velocity[i] - (i == 2 ? next.heading_rate : (T)0);
                 distance += e*e;
                 speed += v*v;
-                rate += body.angular_velocity[i]*body.angular_velocity[i];
+                rate += w*w;
             }
             for(int i = 0; i < 4; i++){
                 const T difference = next.actions[0][i] - next.actions[1][i];
@@ -731,8 +792,9 @@ namespace rl_tools{
             const T smoothness = next.airborne ? p.smoothness : (T)0;
             const T price = next.airborne ? TASK::AGILE_SHAKING*math::exp(device.math, smoothness*math::log(device.math, TASK::CALM_SHAKING/TASK::AGILE_SHAKING)) : (T)0;
             const T shaking = acceleration + TASK::RATE_SHAKING*rate;
-            const T scale = TASK::POSITION_SCALE, position_cost = math::sqrt(device.math, distance + scale*scale) - scale, heading = R[3];
-            return SPEC::DT*(1 - TASK::POSITION*position_cost - price*shaking - TASK::VELOCITY*speed - TASK::HEADING*heading*heading - TASK::UNCERTAINTY*uncertainty(device, next.estimator)) - TASK::CHANGE*change - (next.crashed ? TASK::CRASH : (T)0);
+            const T scale = TASK::POSITION_SCALE, position_cost = math::sqrt(device.math, distance + scale*scale) - scale, heading = R[0] < 0 ? (T)1 : R[3];
+            const T close = math::max(device.math, SPEC::VEHICLE::RADIUS + TASK::CLEARANCE_MARGIN - next.nearest, (T)0)/TASK::CLEARANCE_MARGIN;
+            return SPEC::DT*(1 - TASK::POSITION*position_cost - TASK::CLEARANCE*close*close - price*shaking - TASK::VELOCITY*speed - TASK::HEADING*heading*heading - TASK::UNCERTAINTY*uncertainty(device, next.estimator)) - TASK::CHANGE*change - (next.crashed ? TASK::CRASH : (T)0);
         }
         T center[3], before[3], after[3];
         passage_point<typename SPEC::COURSE>(device, p.actual, state.target, (T)0, (T)0, (T)0, center);
@@ -764,7 +826,7 @@ namespace rl_tools{
             set(observation, 0, i, value);
         };
         if constexpr(SPEC::TASK::HOVER){
-            racing::write_hover_observation<SPEC>(device, state.estimate, state.reference, state.reference_velocity, state.integral, racing::uncertainty(device, state.estimator), state.actions, p.smoothness, write);
+            racing::write_hover_observation<SPEC>(device, state.estimate, state.reference, state.reference_velocity, state.integral, racing::uncertainty(device, state.estimator), state.actions, p.smoothness, state.heading, state.heading_rate, write);
         }
         else{
             racing::write_observation<SPEC>(device, state.estimate, p.surveyed, state.estimated_target, racing::uncertainty(device, state.estimator), state.actions, write);
@@ -783,7 +845,7 @@ namespace rl_tools{
         true_motion(state, truth);
         int n;
         if constexpr(SPEC::TASK::HOVER){
-            n = write_hover_observation<SPEC>(device, truth, state.reference, state.reference_velocity, state.integral, uncertainty(device, state.estimator), state.actions, p.smoothness, write);
+            n = write_hover_observation<SPEC>(device, truth, state.reference, state.reference_velocity, state.integral, uncertainty(device, state.estimator), state.actions, p.smoothness, state.heading, state.heading_rate, write);
             for(int i = 0; i < 3; i++){
                 write(n++, 2*p.disturbance.bias[i]);
                 write(n++, state.disturbance.gust[i]);
