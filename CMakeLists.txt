@@ -62,6 +62,7 @@ target_link_libraries(video PRIVATE birriasdr kepyur_dsp PkgConfig::LIBUSB Threa
 set_target_properties(kepyur_dsp video PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_compile_options(birriasdr PRIVATE -O2) # 160 MB/s have to be handled in real time, whatever the build type
 target_compile_options(video PRIVATE -O2)
+target_link_libraries(fly PRIVATE video)
 add_executable(receive_video src/receive_video.cpp)
 target_link_libraries(receive_video PRIVATE video Threads::Threads)
 add_executable(test_video tests/test_video.cpp)

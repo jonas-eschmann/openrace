@@ -1,8 +1,9 @@
 """Draws what the estimator saw and believed during a flight recorded by `fly`.
 
 python visualize_flight.py log-directory layout.txt output.mp4 [--truth truth.csv] [--from s] [--to s] [--speed 1]     times count from the start of the take-off
+python visualize_flight.py log-directory layout.txt --live     follows a running `fly` in a window (needs pygame), Q closes it
 """
-import argparse, os, re, subprocess
+import argparse, os, re, subprocess, time
 from multiprocessing import get_context
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -82,7 +83,9 @@ class Flight:
             self.distance = np.linalg.norm(self.error, axis=1)
             racing = self.phase == 'race'
             self.rms = np.sqrt(np.cumsum(self.distance**2*racing)/np.maximum(np.cumsum(racing), 1))
-        self.gates = [(g[:3], euler(*g[3:])) for g in np.loadtxt(arguments.layout)]
+        self.load_course(arguments.layout)
+    def load_course(self, layout):
+        self.gates = [(g[:3], euler(*g[3:])) for g in np.loadtxt(layout)]
         self.windows = [(g[:3], euler(*g[3:])) for g in WINDOWS]
         band, middle = (OUTER_HALF + OPENING_HALF)/2, (OUTER_RADIUS + OPENING_RADIUS)/2
         d = band - middle + middle*np.sqrt(0.5)
@@ -103,6 +106,68 @@ class Flight:
             hit = a[1:] + s[:, None]*(b[:, 1:] - a[1:])
             visible &= own | (a[0]*b[:, 0] >= 0) | (square_distance(hit, OUTER_HALF, OUTER_RADIUS) >= 0) | (square_distance(hit, OPENING_HALF, OPENING_RADIUS) <= 0)
         return p, visible
+
+class Tail: # complete new lines of a growing file
+    def __init__(self, path):
+        self.path, self.file, self.rest = path, None, ''
+    def read(self): # None: the file was started again
+        if self.file is None:
+            if not os.path.exists(self.path):
+                return []
+            self.file = open(self.path)
+        if os.fstat(self.file.fileno()).st_size < self.file.tell():
+            self.file, self.rest = None, ''
+            return None
+        lines = (self.rest + self.file.read()).split('\n')
+        self.rest = lines.pop()
+        return [line.split(',') for line in lines if line and line[0].isdigit()]
+
+class LiveFlight(Flight): # the last seconds of a flight that is still being recorded
+    KEEP = 8
+    def __init__(self, arguments):
+        self.log, self.truth, self.zero = arguments.log, None, 0
+        self.load_course(arguments.layout)
+        self.restart()
+    def restart(self):
+        self.tails = [Tail(os.path.join(self.log, f'{n}.csv')) for n in ('flight', 'updates', 'marks')]
+        self.rows, self.update_rows, self.mark_rows, self.picture = [], [], {}, None
+    def poll(self): # whether there is anything to draw
+        new = [tail.read() for tail in self.tails] # updates before marks, see recorder.h
+        if any(n is None for n in new):
+            self.restart()
+            return False
+        self.rows += new[0]
+        for t, *mark in new[2]:
+            self.mark_rows.setdefault(t, []).append([float(mark[i]) for i in (0, 1, 2, 4)])
+        self.update_rows += new[1]
+        if not self.rows or not self.update_rows:
+            return False
+        oldest = float(self.rows[-1][0]) - self.KEEP
+        self.rows = [r for r in self.rows if float(r[0]) > oldest]
+        self.update_rows = [r for r in self.update_rows[:-1] if float(r[0]) > oldest] + self.update_rows[-1:]
+        self.mark_rows = {t: m for t, m in self.mark_rows.items() if float(t) > oldest or t == self.update_rows[-1][0]}
+        numbers = np.array([[r[0], *r[2:]] for r in self.rows], float)
+        self.phase = np.array([r[1] for r in self.rows])
+        self.t, self.pose, self.velocity = numbers[:, 0], numbers[:, 1:8], numbers[:, 8:11]
+        self.uncertainty, self.passed = 100*numbers[:, 11], numbers[:, 14].astype(int)
+        updates = np.array(self.update_rows, float)
+        self.update_t, self.frame = updates[:, 0], updates[:, 1].astype(int)
+        self.prior, self.posterior = updates[:, 2:9], updates[:, 9:16]
+        self.covariance = updates[:, [16, 17, 17, 18]].reshape(-1, 2, 2)
+        self.marks = [np.array(self.mark_rows.get(r[0], [])).reshape(-1, 4) for r in self.update_rows]
+        self.used = np.array([(m[:, 3] >= 0).sum() for m in self.marks])
+        self.found = np.array([len(m) for m in self.marks])
+        return True
+    @property
+    def video(self):
+        return self
+    def __getitem__(self, frame):
+        with open(os.path.join(self.log, 'onboard.rgb'), 'rb') as file:
+            file.seek(int(frame)*WIDTH*HEIGHT*3)
+            data = file.read(WIDTH*HEIGHT*3)
+        if len(data) == WIDTH*HEIGHT*3:
+            self.picture = np.frombuffer(data, np.uint8).reshape(HEIGHT, WIDTH, 3)
+        return self.picture if self.picture is not None else np.zeros((HEIGHT, WIDTH, 3), np.uint8)
 
 class Canvas:
     def __init__(self):
@@ -250,13 +315,14 @@ def draw_strip(c, f, t, top, height, title, series, limit, ticks, unit='', left=
 
 def draw_status(c, f, i, k, laps):
     at_race = f.phase[i] == 'race'
-    lap = f'lap {min(f.passed[i]//len(PASSAGES) + 1, laps)} of {laps}' if at_race else f.phase[i].replace('return', 'stop')
+    lap = (f'lap {min(f.passed[i]//len(PASSAGES) + 1, laps)} of {laps}' if laps else f'lap {f.passed[i]//len(PASSAGES) + 1}') if at_race else f.phase[i].replace('return', 'stop')
     tiles = [('Phase', lap), ('Speed', f'{np.linalg.norm(f.velocity[i]):.1f} m/s'), ('Marks used / found', f'{f.used[k]} / {f.found[k]}')]
     if f.truth is not None:
         tiles.append(('Position error', f'{f.distance[i]:.1f} cm'))
         tiles.append(('RMS while racing', f'{f.rms[i]:.1f} cm' if f.rms[i] else '-'))
     else:
         tiles.append(('Position uncertainty', f'{f.uncertainty[i]:.1f} cm'))
+        tiles.append(('Position x, y, z', ', '.join(f'{100*v:.0f}' for v in f.pose[i, :3]) + ' cm'))
     for j, (label, value) in enumerate(tiles):
         c.text(16 + 176*j, 988, label, 14, SECONDARY)
         c.text(16 + 176*j, 1020, value, 23, bold=True)
@@ -275,7 +341,7 @@ def draw_status(c, f, i, k, laps):
     entry(lambda p: c.cross(p, 7, REJECTED, 3), 'not used')
     entry(lambda p: c.line([p - [9, 0], p + [9, 0]], ESTIMATE, 3), 'gates at estimated pose')
 
-def render(t):
+def render(t, warning=None):
     f, laps, speed = FLIGHT
     i = max(np.searchsorted(f.t, t, 'right') - 1, 0)
     k = max(np.searchsorted(f.update_t, t, 'right') - 1, 0)
@@ -304,17 +370,51 @@ def render(t):
         c.box(12, 12, 150, 34)
         c.text(87, 29, f'{speed:g}x speed', 17, bold=True, anchor='mm')
     draw_status(c, f, i, k, laps)
+    if warning:
+        c.box(340, 420, 600, 90, REJECTED)
+        c.text(640, 465, warning, 30, bold=True, anchor='mm')
     return np.asarray(c.image.reduce(SCALE)).tobytes()
+
+def follow(arguments):
+    global SCALE, FLIGHT
+    import pygame
+    SCALE = 1 # smooth lines would take four times as long
+    flight = LiveFlight(arguments)
+    FLIGHT = flight, None, 1
+    pygame.display.init()
+    pygame.display.set_caption('fly: ' + arguments.log)
+    window = pygame.display.set_mode((1920, 1080), pygame.RESIZABLE | pygame.SCALED)
+    clock, last, changed = pygame.time.Clock(), None, 0
+    while not any(e.type == pygame.QUIT or e.type == pygame.KEYDOWN and e.key == pygame.K_q for e in pygame.event.get()):
+        if flight.poll():
+            t = flight.t[-1]
+            if t != last:
+                last, changed = t, time.monotonic()
+            silent = time.monotonic() - changed > 0.5
+            warning = 'fly is not running' if silent else 'NO VIDEO' if t - flight.update_t[-1] > 0.3 else None
+            window.blit(pygame.image.frombuffer(render(t, warning), (1920, 1080), 'RGB'), (0, 0))
+        elif flight.rows == []:
+            window.fill(PLANE)
+        pygame.display.flip()
+        clock.tick(30)
+    pygame.quit()
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ('log', 'layout', 'output'):
+    for name in ('log', 'layout'):
         parser.add_argument(name)
+    parser.add_argument('output', nargs='?')
+    parser.add_argument('--live', action='store_true')
     parser.add_argument('--truth')
     parser.add_argument('--from', dest='begin', type=float, default=-1)
     parser.add_argument('--to', type=float, default=np.inf)
     parser.add_argument('--speed', type=float, default=1)
     arguments = parser.parse_args()
+    if arguments.live:
+        follow(arguments)
+        raise SystemExit
+    if not arguments.output:
+        parser.error('output is missing')
     flight = Flight(arguments)
     laps = max(int(np.ceil(flight.passed.max()/len(PASSAGES))), 1)
     FLIGHT = flight, laps, arguments.speed # inherited by the workers

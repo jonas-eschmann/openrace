@@ -22,7 +22,7 @@ The video link carries no IMU data, so the filter predicts with the commands tha
 | Everything to be measured on the real link | `src/airframe.h` |
 | Flight program | `src/fly.cu` |
 | Video receiver and its bring-up tool | `src/video.*`, `src/receive_video.cpp` |
-| Video of what the estimator saw and believed | `visualize_flight.py` |
+| Video or live view of what the estimator saw and believed | `visualize_flight.py` |
 
 ## Train
 
@@ -50,6 +50,12 @@ python3 tests/loopback.py $B/build $F/policy.tar $F/detector.tar $B/loopback/dem
 
 `fly` logs every filter update (`updates.csv`) and which mark each detection was used as (`marks.csv`). `visualize_flight.py` turns a log into a video with the marks, their tracks, the gates drawn at the estimated pose and a map. Real flights have no `--truth`; the error plots then show the filter's own uncertainty.
 
+`--live` shows the same in a window while `fly` runs, by reading the log directory `fly` writes. Start it before or after `fly`; Q closes it and does not affect `fly`:
+
+```bash
+uv run --no-project --with numpy --with pillow --with pygame python visualize_flight.py $B/look/1 survey/layout.txt --live
+```
+
 ```bash
 L=$B/loopback/demo
 python visualize_flight.py $L $L/radio-layout.txt $L/estimator.mp4 --truth $L/radio-truth.csv   # also --from, --to, --speed 0.25
@@ -57,7 +63,7 @@ python visualize_flight.py $L $L/radio-layout.txt $L/estimator.mp4 --truth $L/ra
 
 ## Video through an MT7921AU WiFi adapter
 
-`receive_video` replaces the T4U v3 and `kp_live`: BirriaSDR (`external/BirriaSDR`) turns the adapter into a radio receiver, the decoder of kepyur (`external/kepyur`, GPL-2.0) makes pictures of its samples. Received the Hummingbird at 5800 MHz (F4) from close by with 60 pictures per second and no lost samples; not tested in flight, nor together with `fly`. The adapter must never have been claimed by the kernel driver since it was plugged in, because the driver's firmware stays loaded:
+`receive_video` replaces the T4U v3 and `kp_live`: BirriaSDR (`external/BirriaSDR`) turns the adapter into a radio receiver, the decoder of kepyur (`external/kepyur`, GPL-2.0) makes pictures of its samples. Received the Hummingbird at 5800 MHz (F4) from close by with 60 pictures per second and no lost samples; not tested in flight. The adapter must never have been claimed by the kernel driver since it was plugged in, because the driver's firmware stays loaded:
 
 ```bash
 echo "blacklist mt7921u" | sudo tee /etc/modprobe.d/blacklist-mt7921u.conf
@@ -70,6 +76,7 @@ $B/build/test_video                                     # without the adapter
 $B/build/receive_video scan                             # carriers between 5645 and 5945 MHz
 $B/build/receive_video 5800 --gain 5 7                  # reception once per second; lower the gain if samples clip. Use the frequency of the scan: 6 MHz off already ruins the picture
 $B/build/receive_video 5800 --frames | ffplay -f rawvideo -pixel_format rgb0 -video_size 720x484 -framerate 60 -fflags nobuffer -i -
+$B/build/fly $F/policy.tar $F/detector.tar survey/layout.txt - 0 $B/look/1 --video 5800   # look only; without --video it reads frames from stdin
 ```
 
 ## Bring-up
@@ -97,12 +104,15 @@ Do these in order, each before the first powered flight that depends on it. The 
    Props off: check in the Receiver tab that `fly` moves the channels in the right direction (roll right, nose down and yaw right are above 1500) and that stopping `fly` disarms.
 2. **Radio.** Set `CRSF_BAUD` and the channel order in `src/airframe.h` for the transmitter module. Set the receiver's failsafe to drop.
 3. **Survey.** Clear the floor within 1.2 m in x and 0.9 m in y of the box, including the bag and the cartons visible in the photos. Photograph the assembled box and run `survey/photo_survey.py`, then write one line per gate to `survey/layout.txt`. A box within 3 cm and 4 degrees of the present one needs no retraining. The scale assumes gates 58 cm wide: measure one.
-4. **Camera.** Set the camera to about 25 degrees. Stand the aircraft on at least five measured spots around the box and record about 10 s on each:
+4. **Camera.** Set the camera to about 25 degrees. Measure the lens with a checkerboard, then the tilt with the aircraft standing flat and still on one or two measured spots, a few seconds on each:
    ```bash
-   kp_live --scan --frames | $B/build/fly $F/policy.tar $F/detector.tar survey/layout.txt - 0 $B/calibration/1
-   python survey/calibrate_camera.py survey/layout.txt placements.txt
+   PY="uv run --no-project --with numpy --with scipy --with opencv-python python"
+   $PY survey/calibrate_lens.py --board checkerboard.pdf   # show it full screen on a laptop
+   $PY survey/calibrate_lens.py $B/calibration/lens 5800   # hold the aircraft in front of it; prints the lens for src/airframe.h, then rebuild fly
+   $B/build/fly $F/policy.tar $F/detector.tar survey/layout.txt - 0 $B/calibration/1 --video 5800
+   $PY survey/calibrate_camera.py survey/layout.txt placements.txt --lens-known
    ```
-   `-` means that nothing is transmitted. Copy the results to `src/airframe.h` and `src/camera.h`. Retrain both networks if the tilt is more than 2 degrees from 25.
+   `-` means that nothing is transmitted. Copy the tilt to `src/camera.h`. Retrain both networks if the tilt is more than 2 degrees from 25.
 5. **Video delay.** Film an LED that is switched together with a timestamped USB event and set `VIDEO_DELAY`.
 6. **Aircraft.** Fly by hand with Blackbox on, and replace mass, thrust curve, motor lag, drag and above all the rate-loop response (`rate_p`, `rate_d`) in `src/vehicle.h`; none of them is published. Then retrain the policy.
 7. **Hover.** Run `fly` with `laps` = 0: it takes off from the floor at (-0.95, 0), facing the box, and hovers until a key is pressed. Compare `flight.csv` with a tape measure.

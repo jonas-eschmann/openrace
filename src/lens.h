@@ -10,7 +10,7 @@ namespace lens{
     inline void to_receiver(T u, T v, T& x, T& y){
         const T a = (u - CAMERA::WIDTH/(T)2)/CAMERA::FOCAL, b = (v - CAMERA::HEIGHT/(T)2)/CAMERA::FOCAL;
         const T radius = std::sqrt(a*a + b*b) + (T)1e-9, angle = std::atan(radius);
-        const T scale = angle*(1 + airframe::DISTORTION*angle*angle)/radius;
+        const T scale = angle*(1 + angle*angle*(airframe::DISTORTION + airframe::DISTORTION_2*angle*angle))/radius;
         x = airframe::CENTER_X + airframe::FOCAL_X*scale*a;
         y = airframe::CENTER_Y + airframe::FOCAL_Y*scale*b;
     }

@@ -81,12 +81,13 @@ int main(int argc, char** argv){
         for(int x = 0; x < airframe::FRAME_WIDTH; x++){
             const T a = (x + (T)0.5 - airframe::CENTER_X)/airframe::FOCAL_X, b = (y + (T)0.5 - airframe::CENTER_Y)/airframe::FOCAL_Y;
             const T distorted = std::sqrt(a*a + b*b) + (T)1e-9;
-            T angle = distorted;
-            for(int i = 0; i < 10; i++){
-                angle = distorted/(1 + airframe::DISTORTION*angle*angle);
+            T angle = 0;
+            for(T step = (T)0.7; step > (T)1e-6; step /= 2){ // bisection up to 1.4 rad, where the measured lens still grows
+                const T t = angle + step;
+                angle = t*(1 + t*t*(airframe::DISTORTION + airframe::DISTORTION_2*t*t)) < distorted ? t : angle;
             }
             const int u = std::floor(CAMERA::WIDTH/(T)2 + CAMERA::FOCAL*std::tan(angle)*a/distorted), v = std::floor(CAMERA::HEIGHT/(T)2 + CAMERA::FOCAL*std::tan(angle)*b/distorted);
-            if(angle < (T)1.4 && u >= 0 && u < CAMERA::WIDTH && v >= 0 && v < CAMERA::HEIGHT){
+            if(angle < (T)1.39 && u >= 0 && u < CAMERA::WIDTH && v >= 0 && v < CAMERA::HEIGHT){
                 source[y*airframe::FRAME_WIDTH + x] = 3*(v*CAMERA::WIDTH + u);
             }
         }

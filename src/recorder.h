@@ -46,6 +46,13 @@ struct Recorder{
     void run(){
         std::unique_lock<std::mutex> lock(mutex);
         while(true){
+            if(waiting.empty() && !done){ // visualize_flight.py --live reads along; last file first, so that an update is not visible before its marks and picture
+                lock.unlock();
+                for(auto file = files.rbegin(); file != files.rend(); ++file){
+                    file->flush();
+                }
+                lock.lock();
+            }
             wake.wait(lock, [this]{ return done || !waiting.empty(); });
             if(waiting.empty()){
                 return;

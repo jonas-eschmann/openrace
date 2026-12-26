@@ -7,6 +7,7 @@
 #include "radio.h"
 #include "recorder.h"
 #include "serial.h"
+#include "video.h"
 #include <chrono>
 #include <csignal>
 #include <iomanip>
@@ -16,6 +17,7 @@
 #include <sstream>
 #include <thread>
 
+// fly policy.tar detector.tar layout.txt /dev/ttyUSB0 laps log-directory [keyboard] --video 5800
 // kp_live --scan --frames | fly policy.tar detector.tar layout.txt /dev/ttyUSB0 laps log-directory [keyboard]
 namespace rlt = rl_tools;
 namespace racing = rlt::racing;
@@ -34,7 +36,32 @@ struct Receiver{
     Clock::time_point arrival;
     long frames = 0;
     bool ended = false;
-    void run(){
+    std::string error;
+    void end(const std::string& reason){
+        std::lock_guard<std::mutex> lock(mutex);
+        error = reason;
+        ended = true;
+    }
+    void run(analog::Receiver& video){ // from the WiFi adapter; without a signal no frames arrive, as if no gate was in view
+        try{
+            video.run();
+            end("");
+        }
+        catch(const std::exception& e){
+            end(e.what());
+        }
+    }
+    void put(const analog::Picture& picture){
+        if(picture.width != airframe::FRAME_WIDTH || picture.height != airframe::FRAME_HEIGHT){
+            end("the camera sends " + std::to_string(picture.width) + "x" + std::to_string(picture.height) + " pictures");
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        std::copy(picture.rgbx, picture.rgbx + SIZE, latest.begin());
+        arrival = Clock::now();
+        frames++;
+    }
+    void run(){ // from stdin
         std::vector<unsigned char> frame(SIZE);
         while(true){
             for(size_t n = 0; n < SIZE;){
@@ -58,8 +85,14 @@ double seconds(Clock::duration d){
 }
 int main(int argc, char** argv){
     using namespace rl_tools;
+    analog::Options video_options;
+    const bool live = argc > 2 && std::string(argv[argc - 2]) == "--video";
+    if(live){
+        video_options.mhz = std::stod(argv[argc - 1]);
+        argc -= 2;
+    }
     if(argc != 7 && argc != 8){
-        std::cerr << "Usage: kp_live --scan --frames | " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [keyboard]\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until a key is pressed\n";
+        std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [keyboard] [--video MHz]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until a key is pressed\n";
         return 2;
     }
     const std::string radio_path = argv[4], log_path = argv[6];
@@ -95,7 +128,15 @@ int main(int argc, char** argv){
     recorder.write(UPDATES, "t,frame,prior_x,prior_y,prior_z,prior_qw,prior_qx,prior_qy,prior_qz,x,y,z,qw,qx,qy,qz,xx,yx,yy,zx,zy,zz\n"); // pose at the exposure of the frame before and after its marks were used, position covariance after
     recorder.write(MARKS, "t,u,v,class,std,mark\n");
     static Receiver receiver; // outlives main while its thread blocks in read
-    std::thread([]{ receiver.run(); }).detach();
+    std::unique_ptr<analog::Receiver> video;
+    std::thread video_thread;
+    if(live){
+        video = std::make_unique<analog::Receiver>(video_options, [](const analog::Picture& picture){ receiver.put(picture); });
+        video_thread = std::thread([&video]{ receiver.run(*video); });
+    }
+    else{
+        std::thread([]{ receiver.run(); }).detach();
+    }
 
     constexpr auto TICK = std::chrono::milliseconds(10);
     static_assert(ENVIRONMENT_SPEC::DT == (T)0.01);
@@ -211,6 +252,15 @@ int main(int argc, char** argv){
         for(int i = 0; i < 100; i++){ // a lost packet must not leave the motors running
             (void)!::write(port, packet, sizeof(packet));
             std::this_thread::sleep_for(TICK);
+        }
+    }
+    if(live){ // only after the motors are off: stopping the adapter takes a moment
+        video->stop();
+        video_thread.join();
+        const auto s = video->status();
+        std::printf("\nvideo: %ld pictures, %ld rejected, %ld gaps", s.pictures, s.withheld, s.gaps);
+        if(!receiver.error.empty()){
+            std::printf(", %s", receiver.error.c_str());
         }
     }
     std::printf("\nended in phase %s after %d laps; %ld of %ld ticks late, slowest detection %.1f ms, %ld video frames not recorded\n", pilot::NAMES[(int)p->phase], p->passed/COURSE::PASSAGES, late_ticks, ticks, 1e3*worst_detection, recorder.dropped);
