@@ -65,7 +65,7 @@ namespace rl_tools::racing{
         static constexpr int LATENCY_TICKS = 4;             // light on the sensor to policy input
         static constexpr int HISTORY = 8;                   // commands seen by the policy
         static constexpr int LOOKAHEAD = 3;                 // passages seen by the policy
-        static_assert(HISTORY >= LATENCY_TICKS + 2);
+        static_assert(HISTORY >= LATENCY_TICKS + 2 + T_VEHICLE::THROTTLE_DELAY_TICKS);
     };
     template <typename SPEC>
     struct EnvironmentParameters{
@@ -135,12 +135,18 @@ namespace rl_tools::racing{
             command[i] = VEHICLE::MAX_RATE*math::clamp(device.math, action[i], (T)-1, (T)1);
         }
     }
+    // what acts on the aircraft `age` ticks after it was decided, in the model of the estimator: the throttle takes longer
+    template <typename VEHICLE, typename DEVICE, typename T>
+    RL_TOOLS_FUNCTION_PLACEMENT void acting_command(DEVICE& device, const T actions[][4], int age, T command[4]){
+        const T action[4] = {actions[age + VEHICLE::THROTTLE_DELAY_TICKS][0], actions[age][1], actions[age][2], actions[age][3]};
+        action_to_command<VEHICLE>(device, action, command);
+    }
     template <typename SPEC, typename DEVICE, typename T>
     RL_TOOLS_FUNCTION_PLACEMENT void replay(DEVICE& device, const Estimator<T>& estimator, const T actions[][4], Motion<T>& estimate){
         estimate = estimator.mean;
         for(int age = SPEC::LATENCY_TICKS; age > 0; age--){
             T command[4];
-            action_to_command<typename SPEC::VEHICLE>(device, actions[age], command);
+            acting_command<typename SPEC::VEHICLE>(device, actions, age, command);
             propagate_mean<typename SPEC::VEHICLE>(device, estimate, command, SPEC::DT);
         }
     }
@@ -477,7 +483,7 @@ namespace rl_tools{
                 for(int i = 0; i < 4; i++){
                     state.vehicle.body.rpm[i] *= (T)0.8;
                 }
-                const T throttle = random::uniform_real_distribution(device.random, (T)0.12, (T)0.25, rng);
+                const T throttle = random::uniform_real_distribution(device.random, (T)0.18, (T)0.31, rng);
                 for(int age = 0; age < SPEC::HISTORY; age++){
                     state.actions[age][0] = (throttle - (T)0.3)/(T)0.7;
                 }
@@ -523,7 +529,7 @@ namespace rl_tools{
     RL_TOOLS_FUNCTION_PLACEMENT void track(DEVICE& device, racing::EnvironmentState<SPEC>& state, const racing::Layout<T, SPEC::COURSE::GATES>& surveyed, const racing::Mount<T>& mount, const racing::Detection<T>* detections, int n_detections, racing::Trace<T>* trace = nullptr){
         using namespace racing;
         T command[4];
-        action_to_command<typename SPEC::VEHICLE>(device, state.actions[SPEC::LATENCY_TICKS + 1], command);
+        acting_command<typename SPEC::VEHICLE>(device, state.actions, SPEC::LATENCY_TICKS + 1, command);
         propagate<typename SPEC::VEHICLE>(device, state.estimator, command, SPEC::DT);
         state.marks_used = n_detections < 0 ? 0 : update<typename SPEC::CAMERA, typename SPEC::COURSE>(device, state.estimator, surveyed, mount, detections, n_detections, trace);
         const Motion<T> before = state.estimate;
@@ -549,12 +555,17 @@ namespace rl_tools{
         const T before[3] = {body.position[0], body.position[1], body.position[2]};
         state.nearest = 1e3;
         for(int substep = 0; substep < SPEC::SUBSTEPS; substep++){
-            int age = 0;
-            while(age < 5 && substep*dt + age*SPEC::DT < p.vehicle.command_delay){
-                age++;
-            }
+            const auto age = [&](T delay){
+                int ticks = 0;
+                while(ticks < SPEC::HISTORY - 1 && substep*dt + ticks*SPEC::DT < delay){
+                    ticks++;
+                }
+                return ticks;
+            };
+            const int turn = age(p.vehicle.command_delay), lift = age(p.vehicle.command_delay + p.vehicle.throttle_delay);
+            const T action[4] = {state.actions[lift][0], state.actions[turn][1], state.actions[turn][2], state.actions[turn][3]};
             T command[4];
-            action_to_command<VEHICLE>(device, state.actions[age], command);
+            action_to_command<VEHICLE>(device, action, command);
             step_vehicle<VEHICLE>(device, p.vehicle, state.vehicle, command, dt);
             state.nearest = math::min(device.math, state.nearest, clearance<COURSE>(device, p.actual, body.position));
         }
