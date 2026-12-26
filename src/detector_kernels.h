@@ -39,6 +39,7 @@ namespace rl_tools::racing::detector{
         float gain[3], black, contrast, gamma, saturation;
         float luma_blur, chroma_blur, ringing, noise, row_noise, vignette;
         float burst_row, burst_height, burst_strength;
+        float dashes; // per pixel: samples that the receiver blanked
         unsigned seed;
     };
     struct Sample{
@@ -65,6 +66,16 @@ namespace rl_tools::racing::detector{
         d.burst_strength = noise.uniform() < 0.12f*strength ? noise.uniform(0.2f, 0.8f) : 0;
         d.burst_row = noise.uniform(0.f, (float)CAMERA::HEIGHT);
         d.burst_height = noise.uniform(4.f, 50.f);
+        if(noise.uniform() < 0.35f){ // a dim room, as strong on real pictures as on rendered ones: dark, tinted, pale and noisy
+            const float dim = noise.uniform();
+            for(int c = 0; c < 3; c++){
+                d.gain[c] *= ::expf(-1.8f*dim + dim*noise.uniform(-0.45f, 0.45f));
+            }
+            d.black = ::fminf(d.black, 0.02f);
+            d.saturation *= 1 - dim*noise.uniform(0.f, 0.6f);
+            d.noise += dim*noise.uniform(0.f, 0.05f);
+        }
+        d.dashes = noise.uniform() < 0.15f ? noise.uniform(0.f, 0.0012f) : 0;
         d.seed = Noise::mix(noise.state);
         return d;
     }
@@ -191,6 +202,13 @@ namespace rl_tools::racing::detector{
         const float shade = 1 - d.vignette*(rx*rx + ry*ry)/2;
         const float luma_noise = d.noise*noise.normal() + d.row_noise*row.normal();
         const float rgb[3] = {luma + u, luma - (0.299f*u + 0.114f*v)/0.587f, luma + v};
+        bool dash = false; // 48 samples of 40 MHz are about 7 pixels
+        if(d.dashes > 0){
+            for(int k = 0; k < 7 && !dash; k++){
+                Noise start(d.seed ^ 0x2f6b1c3du, y*(CAMERA::WIDTH + 8) + x + k);
+                dash = start.uniform() < d.dashes;
+            }
+        }
         const bool burst = y > d.burst_row && y < d.burst_row + d.burst_height;
         for(int c = 0; c < 3; c++){
             float value = rgb[c] > 0 ? rgb[c] : 0;
@@ -199,7 +217,7 @@ namespace rl_tools::racing::detector{
             if(burst){
                 value = value*(1 - d.burst_strength) + d.burst_strength*noise.uniform();
             }
-            value = value < 0 ? 0 : value > 1 ? 1 : value;
+            value = dash || value < 0 ? 0 : value > 1 ? 1 : value;
             out[((size_t)(i*CAMERA::HEIGHT + y)*CAMERA::WIDTH + x)*3 + c] = normalize_pixel<OUTPUT>(value);
         }
     }

@@ -33,6 +33,7 @@ namespace pilot{
         int misfits;                // consecutive frames that the estimate explains badly
         int untrusted, relocations; // ticks since a frame was explained well
         T trusted[3];               // position at that frame
+        racing::Doubt doubt;
         T standing[4];              // where the search for the position begins: x, y, z, heading
         T reference[3], integral[3]; // the integral removes the drift a camera tilt error causes
         actor::FORWARD<1> policy;
@@ -94,6 +95,7 @@ namespace rl_tools{
         p.tracker = {};
         p.phase = pilot::Phase::GROUND;
         p.ticks = p.settled = p.without_marks = p.passed = p.misfits = p.untrusted = p.relocations = 0;
+        p.doubt = {};
         p.laps = laps;
         auto& e = p.tracker.estimator;
         for(int i = 0; i < 3; i++){
@@ -201,6 +203,12 @@ namespace rl_tools{
                 p.misfits = 0;
                 p.relocations++;
             }
+            if((p.phase == Phase::RACE || p.phase == Phase::RETURN) && n_detections >= 0 && racing::reconsider<CAMERA, COURSE>(device, e, p.doubt, p.layout, p.mount, detections, n_detections)){
+                const racing::Motion<T> before = s.estimate;
+                racing::replay<ENVIRONMENT_SPEC>(device, e, s.actions, s.estimate);
+                s.estimated_target = racing::advance_target<ENVIRONMENT_SPEC>(device, p.layout, s.estimated_target, before.position, s.estimate.position, (T)0.08);
+                p.relocations++;
+            }
         }
         if(n_detections >= 0 && s.marks_used >= 6 && s.marks_used*10 >= n_detections*6){
             p.untrusted = 0;
@@ -290,7 +298,7 @@ namespace rl_tools{
                 break;
             }
             case Phase::RACE:{
-                p.passed += s.estimated_target != target_before;
+                p.passed += (s.estimated_target - target_before + COURSE::PASSAGES) % COURSE::PASSAGES;
                 racing::write_observation<ENVIRONMENT_SPEC>(device, m, p.layout, s.estimated_target, uncertainty, s.actions, [&](int i, T value){
                     set(device, p.observation, value, 0, 0, i);
                 });

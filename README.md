@@ -193,6 +193,13 @@ On rendered video in real time (`tests/loopback.py`, errors 0 to 0.75), 14 of 15
 
 The real aircraft flew `final/10` for 41 laps without a crash, 3.7 to 3.8 s per lap where `measured` predicts 3.8. Its closest pass within three laps was 8 to 12 cm; the simulation has a median of 11.9 cm with all errors at 50 % and 9.5 cm at 75 %, which is why `train_race.py` judges by these two rows. In three of these flights the filter lost up to 5 cm in the box and recovered (`uncertainty` jumps to 19 cm); replayed with the `measured` model, one of the three remains.
 
+`final/12` has the policies of `final/11` and a new detector. In ten laps with `final/11`, marks matched to the wrong gate pulled the estimate up to 18 cm away for 0.2 s while it claimed 1.8 cm, and a flight in a dim room lost its position after 0.4 laps.
+
+- Matching: `reconsider` in `src/relocate.h` tries positions around the estimate on the whole frame when it explains a frame badly. With the recorded races, pushed off by 12 cm and 0.7 m/s once per second, the estimate is still wrong after 0.2 s in 9 % of the cases instead of 72 %. In `test_race` (1200 flights of three laps, `measured`) failures with detector faults go from 4.2 to 2.6 %, with all errors at 50 % from 2.3 to 1.7 %. It only runs in the flight program, not in training.
+- Detector: trained further from `final/11/detector.tar` with dim, tinted pictures and dashes, and 2194 race pictures labelled by the estimate (`analysis/real_race.bin`, seed 2). On flights that were left out it finds 91 % of the marks instead of 84 % in good light and 89 % instead of 76 % in dimmer light, with 0.1 false ones per picture instead of 0.5. In the darkest flight it finds 72 % instead of 46 %, from 9 pictures only. In rendered rooms it misses about 9 % instead of 15 %.
+
+The black dashes in some recordings are samples blanked by the adapter. The register in `src/packet_detector.c` keeps its value and halves them, but does not stop them.
+
 Earlier results, with an aircraft model that has since been replaced and without model errors:
 
 | `SPEED_LIMIT`, `CRASH`, `SENSING_SEVERITY` | Mean speed | Median lap | Crashed within 20 s on rendered video |
