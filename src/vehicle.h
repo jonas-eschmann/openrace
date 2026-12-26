@@ -4,7 +4,7 @@
 
 namespace rl_tools::racing{
     // NewBeeDrone Hummingbird V4: 65 mm Cockroach frame, 0702 30000KV, 31 mm tri-blades, 19.4 g dry (measured by two reviewers) plus a 1S 300 mAh pack.
-    // Thrust, inertia, drag, lags and rate-loop gains are NOT published: these start values come from the similar Air65 in external/docs and are what identification flights must replace.
+    // Thrust, drag, lag and rate-loop gains were fitted to three flights by hand (README, bring-up step 6) with feedforward and throttle boost of Betaflight off. The video only shows the whole chain from command to picture: how it is split between delay, lag and gain is a choice among combinations that fit about equally well. The inertia comes from the similar Air65 in external/docs and does not matter while the motors are not saturated.
     template <typename T>
     struct Hummingbird{
         static constexpr T MASS = 0.0272;
@@ -13,18 +13,18 @@ namespace rl_tools::racing{
             constexpr T VALUES[] = {1.0e-5, 1.0e-5, 1.7e-5};
             return VALUES[i];
         }
-        static constexpr T MOTOR_THRUST = 0.305;           // N per motor at full throttle and full charge
-        static constexpr T THRUST_LINEAR = 0.8;            // thrust = MOTOR_THRUST*(linear*u + (1 - linear)*u^2), from the Air65 hover (26 %) and full-throttle points
+        static constexpr T MOTOR_THRUST = 0.255;           // N per motor at full throttle and full charge
+        static constexpr T THRUST_LINEAR = 0.75;           // thrust = MOTOR_THRUST*(linear*u + (1 - linear)*u^2); the flights only show the range around hover
         static constexpr T YAW_TORQUE = 0.006;             // Nm per N
-        static constexpr T MOTOR_LAG = 0.040;
+        static constexpr T MOTOR_LAG = 0.017;
         static constexpr T IDLE = 0.055;                   // Betaflight dshot_idle_value
         RL_TOOLS_FUNCTION_PLACEMENT static constexpr T drag(int i){
-            constexpr T VALUES[] = {0.45, 0.45, 0.30};
+            constexpr T VALUES[] = {0.6, 0.6, 0.4};
             return VALUES[i];
         }   // 1/s, body frame, linear rotor drag
         static constexpr T SAG = 0.17;                     // relative voltage loss at full load
         RL_TOOLS_FUNCTION_PLACEMENT static constexpr T rate_p(int i){
-            constexpr T VALUES[] = {40, 40, 20};
+            constexpr T VALUES[] = {130, 130, 65};
             return VALUES[i];
         }       // 1/s, of the closed Betaflight loop
         RL_TOOLS_FUNCTION_PLACEMENT static constexpr T rate_d(int i){

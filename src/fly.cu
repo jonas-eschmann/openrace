@@ -12,6 +12,7 @@
 #include "video.h"
 #include <chrono>
 #include <csignal>
+#include <deque>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -150,7 +151,13 @@ int main(int argc, char** argv){
     init(device, *p, layout, laps, from.empty() ? nullptr : from.data());
     const lens::Rectifier rectify;
     std::vector<unsigned char> frame(Receiver::SIZE), image(CAMERA::WIDTH*CAMERA::HEIGHT*3);
-    detector::Detections pending, none;
+    struct Waiting{ // detections of a frame until it has the age the estimator assumes; the next frame can arrive before that
+        detector::Detections detections;
+        Clock::time_point exposure;
+        long recorded; // index in onboard.rgb, -1 if it was dropped
+    };
+    std::deque<Waiting> waiting;
+    detector::Detections pending;
     detector::detect(device, device_gpu, *inference, image.data(), pending); // the first call compiles and allocates
 
     const bool transmit = radio_path != "-";
@@ -188,9 +195,9 @@ int main(int argc, char** argv){
     constexpr double LATENCY = ENVIRONMENT_SPEC::LATENCY_TICKS*0.01;
     const auto start = Clock::now();
     auto next = start;
-    long seen = 0, late_ticks = 0, ticks = 0, recorded = 0, frame_recorded = -1; // index in onboard.rgb of the frame `pending` came from, -1 if it was dropped
+    long seen = 0, late_ticks = 0, ticks = 0, recorded = 0;
     double worst_detection = 0;
-    bool fresh = false, go = false, kill = false, released = false, on = false;
+    bool go = false, kill = false, released = false, on = false;
     Clock::time_point exposure = start;
     T command[4] = {0, 0, 0, 0};
     radio::Link link;
@@ -217,8 +224,7 @@ int main(int argc, char** argv){
             rectify(frame.data(), image.data());
             detector::detect(device, device_gpu, *inference, image.data(), pending);
             worst_detection = std::max(worst_detection, seconds(Clock::now() - begin));
-            fresh = true;
-            frame_recorded = recorder.write(VIDEO, std::string(image.begin(), image.end()), true) ? recorded++ : -1;
+            waiting.push_back({pending, exposure, recorder.write(VIDEO, std::string(image.begin(), image.end()), true) ? recorded++ : -1});
         }
         if(deadman){
             const bool held = deadman->held();
@@ -232,7 +238,7 @@ int main(int argc, char** argv){
             go = on && released;
             kill = !on && p->phase != pilot::Phase::GROUND;
             float test_switch;
-            testing = on && test_axis >= 0 && p->phase == pilot::Phase::MANUAL && p->sticks[0] > (T)0.15 && sticks->axis(test_axis, test_switch) && test_switch > 0.5f;
+            testing = on && test_axis >= 0 && p->phase == pilot::Phase::MANUAL && p->sticks[0] > (T)0.15 && p->tracker.estimate.position[2] > (T)0.15 && sticks->axis(test_axis, test_switch) && test_switch > 0.5f;
             if(testing){
                 test_inputs.add(p->sticks);
             }
@@ -240,9 +246,17 @@ int main(int argc, char** argv){
         }
         // The estimator is told that every frame is exactly LATENCY old, so a frame waits for the tick closest to that age
         const auto now = Clock::now();
-        const double age = seconds(now - exposure);
-        const bool use = fresh && age >= LATENCY - 0.005;
-        fresh = fresh && !use;
+        while(waiting.size() > 1 && seconds(now - waiting[1].exposure) >= LATENCY - 0.005){ // only after a hiccup
+            waiting.pop_front();
+        }
+        const double age = seconds(now - (waiting.empty() ? exposure : waiting.front().exposure));
+        const bool use = !waiting.empty() && age >= LATENCY - 0.005;
+        long frame_recorded = -1;
+        if(use){
+            pending = waiting.front().detections;
+            frame_recorded = waiting.front().recorded;
+            waiting.pop_front();
+        }
         const bool armed = step(device, *p, pending.marks, use ? pending.n : -1, go && link.ready(seconds(now.time_since_epoch())), command, rng) && !kill && !interrupted && !ended;
         if(transmit){
             int channels[radio::CHANNELS];

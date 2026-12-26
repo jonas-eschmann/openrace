@@ -8,7 +8,7 @@ namespace rl_tools::racing{
     struct Camera{
         static constexpr int WIDTH = 320, HEIGHT = 240;
         static constexpr T FOCAL = 130;                       // 101.8 x 85.4 degrees
-        static constexpr T TILT = 27;                         // degrees up; mean of 25.4 and 28.5 measured on carpet from the door and the desk side, the networks in final/1 were trained with 25
+        static constexpr T TILT = 28.5;                       // degrees up from the plane of the propellers, fitted to flights by hand; 25.4 and 28.5 on carpet. The detector was trained with 25
         RL_TOOLS_FUNCTION_PLACEMENT static constexpr T offset(int i){
             constexpr T VALUES[] = {0.022, 0, 0.012};
             return VALUES[i];

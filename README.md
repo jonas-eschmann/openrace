@@ -105,6 +105,10 @@ Do these in order, each before the first powered flight that depends on it. The 
    set thr_expo = 0
    set deadband = 0
    set yaw_deadband = 0
+   set f_roll = 0
+   set f_pitch = 0
+   set f_yaw = 0
+   set throttle_boost = 0
    save
    ```
    Props off: check in the Receiver tab that `fly` moves the channels in the right direction (roll right, nose down and yaw right are above 1500) and that stopping `fly` disarms.
@@ -118,9 +122,9 @@ Do these in order, each before the first powered flight that depends on it. The 
    $B/build/fly $F/policy.tar $F/detector.tar survey/layout.txt - 0 $B/calibration/1 --video 5800
    $PY survey/calibrate_camera.py survey/layout.txt placements.txt --lens-known
    ```
-   `-` means that nothing is transmitted. Copy the tilt to `src/camera.h`. Retrain both networks if the tilt is more than 2 degrees from 25.
-5. **Video delay.** Film an LED that is switched together with a timestamped USB event and set `VIDEO_DELAY`.
-6. **Aircraft.** Fly by hand with Blackbox on, and replace mass, thrust curve, motor lag, drag and above all the rate-loop response (`rate_p`, `rate_d`) in `src/vehicle.h`; none of them is published. Then retrain the policy.
+   `-` means that nothing is transmitted. Copy the tilt to `src/camera.h`. Retrain the policies if it changes by more than 2 degrees, and the detector if it is more than 5 degrees from the 25 it was trained with.
+5. **Video delay.** Only the time from a command to the picture that shows its effect matters, the sum of `COMMAND_DELAY` and `VIDEO_DELAY`. Step 6 measures it.
+6. **Aircraft.** Fly by hand (step 7) and fit thrust, motor lag, drag, the rate-loop response (`rate_p`, `rate_d`) in `src/vehicle.h` and the delay to commands and marks of the recording; none of them is published. Then retrain the policies. The present values come from three flights with about 10 s in which the marks were good enough: a turn is visible 30 to 45 ms after its command, and hovering takes 30 to 32 % throttle. Drag and the response to the throttle are hardly known yet.
 7. **By hand.** An EdgeTX radio in USB joystick mode flies the aircraft through `fly`, which records video, commands and the estimate; the policies do nothing. Every flight gets a folder of its own: if the given one holds a flight, a number is added. Turn off the internal and external RF of the radio model: two transmitters must not compete for the receiver. Channels 1 to 4 are roll, pitch, throttle and yaw, the arm switch is channel 5 (`--arm-axis` picks another axis, counted from 0):
    ```bash
    $B/build/fly $F/policy.tar $F/detector.tar survey/layout.txt /dev/ttyUSB0 0 $B/manual/1 --video 5800 --manual auto
@@ -157,6 +161,6 @@ What limits speed on the real aircraft is how well the constants of bring-up ste
 
 The stop after the last lap is the least reliable part: about one simulated flight in ten touches something or loses its position there. A slow rate loop is the most dangerous modelling error for the race: at 60 % of the assumed gain most simulated flights crash.
 
-Hover failures in simulation (3000 flights each, position controller -> hover policy): training randomisation 0.2 -> 0.1 %, poor video 16.5 -> 2.2 %, all errors of `src/stress.h` at half of their width 10.6 -> 0.6 %, at three quarters 48 -> 6 %, at full width 88 -> 40 %. The widths are guesses until the aircraft is measured.
+Hover failures in simulation (3000 flights each, position controller -> hover policy): training randomisation 0.1 -> 0.1 %, poor video 8 -> 0.9 %, all errors of `src/stress.h` at half of their width 2.1 -> 0.3 %, at three quarters 18 -> 0.8 %, at full width 63 -> 10 %. With text over the lower part of the picture and half of the marks missing, as in the first real flights, the hover policy fails in 4 % (training randomisation) and 12 % (half width) of 600 flights: turn off the on-screen display.
 
 When no gate is in view the filter is blind. `external/docs` closes that gap by also matching the video against a scan of the room; here the policy is only trained to keep gates in view and the pilot aborts after 0.6 s.

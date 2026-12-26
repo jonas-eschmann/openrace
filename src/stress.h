@@ -2,7 +2,7 @@
 #include "geometry.h"
 #include <rl_tools/rl/environments/operations_generic.h>
 
-// Errors of the aircraft, link and camera model far beyond the randomisation of the race training: everything that is still plausible before the first flight.
+// Errors of the aircraft, link and camera model far beyond the randomisation of the race training: everything that is still plausible after the first flights by hand.
 namespace rl_tools::racing::stress{
     enum Factor{ THRUST, LAG, RATE, DELAY, LATENCY, CAMERA, MOTORS, DRAG, SURVEY, WIND, VISION, FACTORS };
     constexpr const char* NAMES[] = {"thrust", "lag", "rate", "delay", "latency", "camera", "motors", "drag", "survey", "wind", "vision"};
@@ -24,7 +24,7 @@ namespace rl_tools::racing::stress{
             return math::exp(device.math, math::log(device.math, widest)*level[i]*uniform(1));
         };
         auto& d = p.vehicle.dynamics;
-        const T thrust = factor(THRUST, (T)1.35), rising = factor(LAG, (T)1.7), falling = rising*factor(LAG, (T)1.2), gain = factor(RATE, (T)2), damping = factor(RATE, (T)2), drag = factor(DRAG, (T)2.5);
+        const T thrust = factor(THRUST, (T)1.25), rising = factor(LAG, (T)2.2), falling = rising*factor(LAG, (T)1.2), gain = factor(RATE, (T)2), damping = factor(RATE, (T)2), drag = factor(DRAG, (T)2.5);
         for(int i = 0; i < 4; i++){
             const T motor = thrust*(1 + level[MOTORS]*uniform((T)0.1));
             d.rotor_thrust_coefficients[i][1] *= motor;
@@ -37,7 +37,7 @@ namespace rl_tools::racing::stress{
             p.vehicle.rate_d[i] *= damping/thrust;
             p.vehicle.drag[i] *= drag;
         }
-        p.vehicle.command_delay += level[DELAY]*(T)0.010*(1 + uniform(1));
+        p.vehicle.command_delay += level[DELAY]*(T)0.005*(1 + uniform(1));
         p.latency += level[LATENCY]*uniform((T)1.5);
         const T degree = math::PI<T>/180;
         T turn[9], axes[9];

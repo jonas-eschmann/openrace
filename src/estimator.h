@@ -232,7 +232,7 @@ namespace rl_tools::racing{
             }
         }
         // F applied to the rows: out = F*in, called for the columns with the transpose afterwards
-        const T rate_decay = math::exp(device.math, -dt*20);
+        const T rate_decay = math::exp(device.math, -dt*60);
         auto transition = [&](const T in[s::DIM], T out[s::DIM]){
             const T* p = in + s::POSITION; const T* v = in + s::VELOCITY; const T* o = in + s::ORIENTATION; const T* r = in + s::RATE;
             for(int i = 0; i < 3; i++){
