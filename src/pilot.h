@@ -36,6 +36,7 @@ namespace pilot{
         actor::FORWARD<1> policy;
         actor::FORWARD<1>::Buffer<> buffer;
         using HOVER_ACTOR = actor::FORWARD<1, true, HOVER_ENVIRONMENT::Observation>;
+        T pace = 1;                 // of the crossings, 1: 14 s each
         T smoothness = 0.5;         // of the hover policy, 0: agile, 1: calm
         bool learned_hover = false; // use hover_policy instead of the position controller to take off and hover
         bool manual = false;
@@ -136,7 +137,7 @@ namespace rl_tools{
     void hover(DEVICE& device, pilot::Pilot& p, config::T uncertainty, config::T command[4], RNG& rng){
         using namespace config;
         auto& s = p.tracker;
-        racing::follow_path<ENVIRONMENT_SPEC>(device, s, s.path < 0 ? (T)-1 : p.crossings*COURSE::CROSSING_SECONDS - COURSE::REST_SECONDS);
+        racing::follow_path<ENVIRONMENT_SPEC>(device, s, s.path < 0 ? (T)-1 : p.crossings*COURSE::CROSSING_SECONDS - COURSE::REST_SECONDS, p.pace);
         racing::write_hover_observation<HOVER_SPEC>(device, s.estimate, s.reference, s.reference_velocity, s.integral, uncertainty, s.actions, p.smoothness, s.heading, s.heading_rate, [&](int i, T value){
             set(device, p.hover_observation, value, 0, 0, i);
         });

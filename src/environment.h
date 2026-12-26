@@ -7,7 +7,7 @@ namespace rl_tools::racing{
     // everything that decides how fast and how cautious the resulting policy is
     template <typename T>
     struct Task{
-        static constexpr T SPEED_LIMIT = 2.2;              // m/s, soft; raise it and warm-start for faster laps
+        static constexpr T SPEED_LIMIT = 1.0;              // m/s, soft: 1.0 gives 1.3 on average; raise it and warm-start for faster laps
         static constexpr T PROGRESS = 3.0;                 // per metre towards the next passage
         static constexpr T OVERSPEED = 4.0;                // per (m/s above the limit)^2 and second
         static constexpr T CRASH = 20.0;
@@ -21,6 +21,7 @@ namespace rl_tools::racing{
         static constexpr T SENSING_SEVERITY = 2.4;        // training exaggerates the measured detector faults by this factor: the policy flies wider and keeps more gates in view (1.6: 17 of 128 rendered flights crashed, 2.4: 4)
         static constexpr T HOVER_START = 0.15;
         static constexpr T HOVER_ERROR = 0.4;              // the estimator has settled during the hover: share of the initial uncertainty that is left
+        static constexpr T EASIEST_ERRORS = 0, HARDEST_ERRORS = 0.9; // range of the level of every factor in src/stress.h; from scratch only 0.5 works, then warm-start with 0.9
         static constexpr int EPISODE_STEP_LIMIT = 1500;
         static constexpr bool ESTIMATOR_IN_LOOP = true;
         static constexpr bool HOVER = false;
@@ -129,6 +130,7 @@ namespace rl_tools::racing{
         using ObservationPrivileged = racing::ObservationPrivileged<SPEC>;
         T hover_start = SPEC::TASK::HOVER_START; // share of episodes that start hovering in front of the box, the rest start mid-lap
         T severity = SPEC::TASK::SENSING_SEVERITY;
+        T errors = 0; // scales the model errors of src/stress.h; the tests widen them themselves
         T smoothest = 1; // upper end of the smoothness that is sampled
         T caution = 1; // scales what crashing and losing the position cost
         static constexpr TI N_AGENTS = 1;
@@ -326,9 +328,9 @@ namespace rl_tools::racing{
     }
     // moves the reference towards the goal and integrates the remaining error
     template <typename SPEC, typename DEVICE, typename T>
-    RL_TOOLS_FUNCTION_PLACEMENT void advance_reference(DEVICE& device, const T goal[3], const T position[3], T reference[3], T velocity[3], T integral[3]){
+    RL_TOOLS_FUNCTION_PLACEMENT void advance_reference(DEVICE& device, const T goal[3], const T position[3], T reference[3], T velocity[3], T integral[3], T pace = 1){
         using TASK = HoverTask<T>;
-        const T limit = TASK::REFERENCE_SPEED*SPEC::DT;
+        const T limit = TASK::REFERENCE_SPEED*math::max(device.math, pace, (T)1)*SPEC::DT;
         for(int i = 0; i < 3; i++){
             const T move = math::clamp(device.math, goal[i] - reference[i], -limit, limit);
             reference[i] += move;
@@ -338,7 +340,7 @@ namespace rl_tools::racing{
     }
     // moves the reference along the shuttle until `end`; it waits for an aircraft that lags behind or does not know its position
     template <typename SPEC, typename DEVICE>
-    RL_TOOLS_FUNCTION_PLACEMENT void follow_path(DEVICE& device, EnvironmentState<SPEC>& state, typename SPEC::T end){
+    RL_TOOLS_FUNCTION_PLACEMENT void follow_path(DEVICE& device, EnvironmentState<SPEC>& state, typename SPEC::T end, typename SPEC::T pace = 1){
         using T = typename SPEC::T;
         using TASK = HoverTask<T>;
         T gap[3], goal[3];
@@ -347,7 +349,7 @@ namespace rl_tools::racing{
         }
         const T following = math::clamp(device.math, (TASK::PATIENCE_FAR - norm(device, gap))/(TASK::PATIENCE_FAR - TASK::PATIENCE_NEAR), (T)0, (T)1);
         const T certain = math::clamp(device.math, 2 - uncertainty(device, state.estimator)/(T)0.1, (T)0, (T)1);
-        state.path = math::min(device.math, state.path + SPEC::DT*(state.path < 0 || SPEC::COURSE::turning(state.path) ? (T)1 : following*certain), end);
+        state.path = math::min(device.math, state.path + SPEC::DT*(state.path < 0 ? (T)1 : pace)*(state.path < 0 || SPEC::COURSE::turning(state.path) ? (T)1 : following*certain), end);
         const T before = state.heading;
         SPEC::COURSE::shuttle(device, state.path, goal, state.heading);
         const T turned = state.heading - before;
@@ -356,7 +358,7 @@ namespace rl_tools::racing{
         const T cosine = math::cos(device.math, turned), sine = math::sin(device.math, turned), x = state.integral[0], y = state.integral[1];
         state.integral[0] = cosine*x - sine*y;
         state.integral[1] = sine*x + cosine*y;
-        advance_reference<SPEC>(device, goal, state.estimate.position, state.reference, state.reference_velocity, state.integral);
+        advance_reference<SPEC>(device, goal, state.estimate.position, state.reference, state.reference_velocity, state.integral, pace);
     }
     template <typename SPEC>
     RL_TOOLS_FUNCTION_PLACEMENT void true_motion(const EnvironmentState<SPEC>& state, Motion<typename SPEC::T>& m){
@@ -428,10 +430,10 @@ namespace rl_tools{
         p.latency = SPEC::LATENCY_TICKS + uniform((T)0.5);
         p.disturbance = {};
         p.smoothness = random::uniform_real_distribution(device.random, (T)0, env.smoothest, rng);
-        if constexpr(TASK::HOVER){
+        {
             T level[stress::FACTORS];
             for(int i = 0; i < stress::FACTORS; i++){
-                level[i] = env.caution*random::uniform_real_distribution(device.random, TASK::EASIEST_ERRORS, TASK::HARDEST_ERRORS, rng);
+                level[i] = env.errors*env.caution*random::uniform_real_distribution(device.random, TASK::EASIEST_ERRORS, TASK::HARDEST_ERRORS, rng);
             }
             stress::widen<SPEC>(device, p, level, rng);
         }
@@ -743,6 +745,9 @@ namespace rl_tools{
             else{
                 stress::disturb(device, p.disturbance, next.disturbance, body, SPEC::DT, rng);
             }
+        }
+        else{
+            stress::disturb(device, p.disturbance, next.disturbance, next.vehicle.body, SPEC::DT, rng);
         }
         if constexpr(SPEC::TASK::ESTIMATOR_IN_LOOP){
             Detection<T> detections[SPEC::COURSE::MARKS + MODEL::MAX_OUTLIERS];

@@ -1,13 +1,13 @@
 """Flies the real `fly` binary against `simulate_link` in real time.
 
-python3 tests/loopback.py build-directory policy.tar detector.tar output-directory [room] [seed] [laps] [errors] [smoothness] [crossings]
+python3 tests/loopback.py build-directory policy.tar detector.tar output-directory [room] [seed] [laps] [errors] [smoothness] [crossings] [pace]
 
 laps 0 hovers until the video ends; laps "manual" makes a hop with the sticks of a simulated radio (--manual), laps "unplug" disconnects that radio in the air, "test" hops with --test-inputs; errors 0 to 1 widens the model errors as in src/stress.h
 """
 import os, subprocess, sys, threading, time
 
 build, policy, detector, output = map(os.path.abspath, sys.argv[1:5])
-room, seed, laps, errors, smoothness, crossings = (sys.argv[5:] + ["170", "1", "5", "0", "0.5", "0"][len(sys.argv) - 5:])[:6]
+room, seed, laps, errors, smoothness, crossings, pace = (sys.argv[5:] + ["170", "1", "5", "0", "0.5", "0", "1"][len(sys.argv) - 5:])[:7]
 os.makedirs(output, exist_ok=True)
 radio = os.path.join(output, "radio")
 controller = os.path.join(output, "controller")
@@ -26,7 +26,7 @@ aircraft = subprocess.Popen([f"{build}/simulate_link", radio, room, seed, "60"] 
 while not os.path.exists(layout):
     time.sleep(0.05)
 time.sleep(1)
-pilot = subprocess.Popen([f"{build}/fly", policy, detector, layout, radio, "0" if manual else laps, output, "--manual" if manual else "--deadman", controller, "--smoothness", smoothness, "--crossings", "0" if manual else crossings] + (["--test-inputs", "5"] if laps == "test" else []), env={**os.environ, "LD_PRELOAD": f"{build}/libfake_controller.so"}, stdin=aircraft.stdout, stdout=subprocess.PIPE, text=True)
+pilot = subprocess.Popen([f"{build}/fly", policy, detector, layout, radio, "0" if manual else laps, output, "--manual" if manual else "--deadman", controller, "--smoothness", smoothness, "--crossings", "0" if manual else crossings, "--pace", pace] + (["--test-inputs", "5"] if laps == "test" else []), env={**os.environ, "LD_PRELOAD": f"{build}/libfake_controller.so"}, stdin=aircraft.stdout, stdout=subprocess.PIPE, text=True)
 aircraft.stdout.close()
 def fly_by_hand():
     for seconds, action in ((12, lambda: sticks(0.55, True)), # has to be refused: throttle up

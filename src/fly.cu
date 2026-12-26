@@ -95,6 +95,7 @@ int main(int argc, char** argv){
     int test_axis = -1;
     T smoothness = 0.5;
     int crossings = 0;
+    T pace = 1;
     std::vector<T> from;
     for(; argc > 2; argc -= 2){
         const std::string option = argv[argc - 2];
@@ -117,6 +118,9 @@ int main(int argc, char** argv){
         else if(option == "--smoothness"){
             smoothness = std::stof(argv[argc - 1]);
         }
+        else if(option == "--pace"){
+            pace = std::stof(argv[argc - 1]);
+        }
         else if(option == "--crossings"){
             crossings = std::stoi(argv[argc - 1]);
         }
@@ -130,8 +134,8 @@ int main(int argc, char** argv){
             break;
         }
     }
-    if(argc != 7 || crossings < 0 || (crossings > 0 && std::string(argv[5]) != "0") || !(smoothness >= 0 && smoothness <= 1) || (!from.empty() && (from.size() != 3 || manual.empty()))){ // the policies only know the usual side
-        std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [--video MHz] [--smoothness 0..1] [--crossings N] [--deadman auto|/dev/input/eventN] [--manual auto|/dev/input/eventN [--arm-axis N] [--start X,Y,HEADING] [--test-inputs AXIS]]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  --smoothness: of the hover, 0: holds the position tightly, 1: calmest but drifts in a draught, default 0.5\n  --crossings: with laps 0, fly slowly through the box this many times after the hover has settled: in forwards, half a turn in the middle, out backwards; an odd number ends hovering on the desk side\n  policy.tar: hover.tar, which takes off and hovers, has to lie next to it\n  --deadman: game controller whose right shoulder button must be held to fly, by default the only one connected\n  --manual: an EdgeTX radio in USB joystick mode flies, the policies and the game controller are not used; the motors run while the switch on axis N (default 4, channel 5) is up\n  --test-inputs: while the switch on this axis is up, small quick inputs are added in flight to measure the response\n  --start: where the aircraft stands in metres and degrees, for example 0.95,0,180 on the other side of the box; only with --manual\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until the button is released\n";
+    if(argc != 7 || crossings < 0 || !(pace >= (T)0.5 && pace <= (T)2.5) || (crossings > 0 && std::string(argv[5]) != "0") || !(smoothness >= 0 && smoothness <= 1) || (!from.empty() && (from.size() != 3 || manual.empty()))){ // the policies only know the usual side
+        std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [--video MHz] [--smoothness 0..1] [--crossings N] [--pace 0.5..2.5] [--deadman auto|/dev/input/eventN] [--manual auto|/dev/input/eventN [--arm-axis N] [--start X,Y,HEADING] [--test-inputs AXIS]]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  --smoothness: of the hover, 0: holds the position tightly, 1: calmest but drifts in a draught, default 0.5\n  --crossings: with laps 0, fly slowly through the box this many times after the hover has settled: in forwards, half a turn in the middle, out backwards; an odd number ends hovering on the desk side\n  --pace: of the crossings, 1 takes 14 s for each, 2 half of that\n  policy.tar: hover.tar, which takes off and hovers, has to lie next to it\n  --deadman: game controller whose right shoulder button must be held to fly, by default the only one connected\n  --manual: an EdgeTX radio in USB joystick mode flies, the policies and the game controller are not used; the motors run while the switch on axis N (default 4, channel 5) is up\n  --test-inputs: while the switch on this axis is up, small quick inputs are added in flight to measure the response\n  --start: where the aircraft stands in metres and degrees, for example 0.95,0,180 on the other side of the box; only with --manual\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until the button is released\n";
         return 2;
     }
     const std::string radio_path = argv[4];
@@ -159,6 +163,7 @@ int main(int argc, char** argv){
     racing::load_layout(device, layout, argv[3]);
     init(device, *p, layout, laps, from.empty() ? nullptr : from.data());
     p->crossings = crossings;
+    p->pace = pace;
     const lens::Rectifier rectify;
     std::vector<unsigned char> frame(Receiver::SIZE), image(CAMERA::WIDTH*CAMERA::HEIGHT*3);
     struct Waiting{ // detections of a frame until it has the age the estimator assumes; the next frame can arrive before that

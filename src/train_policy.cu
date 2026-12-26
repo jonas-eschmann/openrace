@@ -67,6 +67,7 @@ void configure(BATCH& batch, T hover_start, T severity, T caution = 1, T smoothe
     for(auto& environment: environments){
         environment.hover_start = hover_start;
         environment.severity = severity;
+        environment.errors = 1;
         environment.caution = caution;
         environment.smoothest = smoothest;
     }

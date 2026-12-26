@@ -12,13 +12,13 @@
 #include <thread>
 #include <vector>
 
-// test_hover hover.tar [flights] [seconds] [seed] [smoothness] [crossings]; "-" instead of the policy tests the position controller
+// test_hover hover.tar [flights] [seconds] [seed] [smoothness] [crossings] [pace]; "-" instead of the policy tests the position controller
 //: take-off and hover with one model error at a time and with all of them
 using namespace config;
 int main(int argc, char** argv){
     using namespace rl_tools;
     if(argc < 2){
-        std::fprintf(stderr, "Usage: %s hover.tar|- [flights] [seconds] [seed] [smoothness] [crossings]\n", argv[0]);
+        std::fprintf(stderr, "Usage: %s hover.tar|- [flights] [seconds] [seed] [smoothness] [crossings] [pace]\n", argv[0]);
         return 2;
     }
     const int flights = argc > 2 ? std::atoi(argv[2]) : 400;
@@ -50,6 +50,7 @@ int main(int argc, char** argv){
                 pilot::Pilot p;
                 malloc(device, p);
                 p.smoothness = argc > 5 ? std::atof(argv[5]) : 0.5;
+                p.pace = argc > 7 ? std::atof(argv[7]) : 1;
                 p.learned_hover = std::string(argv[1]) != "-";
                 if(p.learned_hover){
                     load_actor<HOVER_ENVIRONMENT::Observation>(device, p.hover_policy, argv[1]);
