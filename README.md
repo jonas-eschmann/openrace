@@ -113,7 +113,7 @@ Do these in order, each before the first powered flight that depends on it. The 
    ```
    Props off: check in the Receiver tab that `fly` moves the channels in the right direction (roll right, nose down and yaw right are above 1500) and that stopping `fly` disarms.
 2. **Radio.** `CRSF_BAUD` and the channel order in `src/airframe.h` fit a RadioMaster Ranger Nano set up as in [jonas-eschmann/elrs](https://github.com/jonas-eschmann/elrs). Set the receiver's failsafe to drop.
-3. **Survey.** Clear the floor within 1.2 m in x and 0.9 m in y of the box, including the bag and the cartons visible in the photos. Photograph the assembled box and run `survey/photo_survey.py`, then write one line per gate to `survey/layout.txt`. A box within 3 cm and 4 degrees of the present one needs no retraining. The scale assumes gates 58 cm wide: measure one.
+3. **Survey.** Clear the floor within 1.2 m in x and 0.9 m in y of the box. Photograph the assembled box and run `survey/photo_survey.py`, then write one line per gate to `survey/layout.txt`. A box within 3 cm and 4 degrees of the present one needs no retraining. The scale assumes gates 58 cm wide: measure one.
 4. **Camera.** Set the camera to about 25 degrees. Measure the lens with a checkerboard, then the tilt with the aircraft standing flat and still on one or two measured spots, a few seconds on each:
    ```bash
    PY="uv run --no-project --with numpy --with scipy --with opencv-python python"
@@ -146,10 +146,14 @@ Raise `SPEED_LIMIT` in `src/environment.h` and continue from the previous policy
 | `final/8`, 1.0 m/s | 5.3 s | 0 % | 2 % | 9.5 % |
 | 1.5 m/s with the position controller after the finish | 4.5 s | 6.5 % | 20.5 % | 21.5 % |
 | `final/9`, 1.5 m/s with the stop policy | 4.5 s | 0 % | 0.5 % | 6 % |
+| `final/10`, 2.5 m/s, 300 flights | 4.1 s | 0.7 % | 3.7 % | 6.7 % |
+| 3.0 m/s (`analysis/race/policy_3.0.tar`), 300 flights | 3.4 s | 2 % | 8 % | 14.3 % |
 
 With 300 other flights, `final/8` fails in 0.7, 5 and 12.3 %. At 1.5 m/s the position controller brakes too hard after the finish, reverses and pitches the nose up, so that the camera sees only the ceiling. `stop.tar`, if it lies next to `policy.tar`, replaces it: the hover network trained from the states in which the race ends (`train_stop OUTPUT SEED HOVER.tar`, `StopTask`), until the hover policy takes over below 0.35 m/s. With 300 other flights of three laps, `final/9` fails in 0.7, 3 and 17.3 %.
 
-On rendered video in real time (`tests/loopback.py`, errors 0 to 0.75), 14 of 15 simulated aircraft landed; the other one (seed 6: drag 0.46 instead of 0.9, slow motors) flies up to 2.5 m/s and hits a gate in 7 of 9 tries. The real aircraft is not like it: it flew `final/8` in 5.2 to 5.3 s per lap (4 laps, never closer than 12 cm to the fabric by its own estimate), as the nominal model does, and that one in 4.8 s.
+On rendered video in real time (`tests/loopback.py`, errors 0 to 0.75), 14 of 15 simulated aircraft landed; the other one (seed 6: drag 0.46 instead of 0.9, slow motors) flies up to 2.5 m/s and hits a gate in 7 of 9 tries. The real aircraft is not like it: it flew `final/8` in 5.2 to 5.3 s per lap (4 laps, never closer than 12 cm to the fabric by its own estimate), as the nominal model does, and that one in 4.8 s. `final/9` flew three real laps in 4.3 s each, never closer than 14 cm, and landed within 3 cm of the start; the filter's corrections along the flight direction say that the real drag is slightly higher than the model's, not lower.
+
+`final/10` continues from `final/9` for 1000 iterations and keeps its `stop.tar`: one trained from wider, independently drawn finish states was worse. In flights of three laps it is as reliable as `final/9` with the training randomisation (0.3 % each) and with all errors at 50 % somewhat less (4 against 1 %); 15 of 16 simulated aircraft land on rendered video, seed 6 again hits a gate. Continuing further at 3.0 m/s gave laps of 3.1 s, but 13 % failures, or fell back to 4.1 s.
 
 Earlier results, with an aircraft model that has since been replaced and without model errors:
 

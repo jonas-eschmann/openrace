@@ -7,7 +7,7 @@ namespace rl_tools::racing{
     // everything that decides how fast and how cautious the resulting policy is
     template <typename T>
     struct Task{
-        static constexpr T SPEED_LIMIT = 1.5;              // m/s, soft: 1.0 gives 1.3 on average, 1.5 gives 1.8; raise it and warm-start for faster laps
+        static constexpr T SPEED_LIMIT = 2.5;              // m/s, soft: 1.0 gives 1.3 on average, 1.5 gives 1.8, 2.5 gives 2.3; raise it and warm-start for faster laps
         static constexpr T PROGRESS = 3.0;                 // per metre towards the next passage
         static constexpr T OVERSPEED = 4.0;                // per (m/s above the limit)^2 and second
         static constexpr T CRASH = 20.0;
