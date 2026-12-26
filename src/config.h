@@ -14,5 +14,7 @@ namespace config{
     using ENVIRONMENT = rl_tools::racing::Environment<ENVIRONMENT_SPEC>;
     using HOVER_SPEC = rl_tools::racing::Specification<T, TI, COURSE, VEHICLE, CAMERA, rl_tools::racing::HoverTask<T>, DETECTOR>;
     using HOVER_ENVIRONMENT = rl_tools::racing::Environment<HOVER_SPEC>;
+    using STOP_SPEC = rl_tools::racing::Specification<T, TI, COURSE, VEHICLE, CAMERA, rl_tools::racing::StopTask<T>, DETECTOR>;
+    using STOP_ENVIRONMENT = rl_tools::racing::Environment<STOP_SPEC>;
     static constexpr TI ACTOR_HIDDEN_DIM = 128, CRITIC_HIDDEN_DIM = 128;
 }

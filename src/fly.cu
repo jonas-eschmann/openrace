@@ -158,6 +158,11 @@ int main(int argc, char** argv){
     load_actor(device, p->policy, argv[1]);
     load_actor<HOVER_ENVIRONMENT::Observation>(device, p->hover_policy, (std::filesystem::path(argv[1]).parent_path()/"hover.tar").string());
     p->learned_hover = true;
+    const auto stop = std::filesystem::path(argv[1]).parent_path()/"stop.tar";
+    p->learned_stop = std::filesystem::exists(stop);
+    if(p->learned_stop){
+        load_actor<HOVER_ENVIRONMENT::Observation>(device, p->stop_policy, stop.string());
+    }
     p->smoothness = smoothness;
     racing::Layout<T, COURSE::GATES> layout;
     racing::load_layout(device, layout, argv[3]);

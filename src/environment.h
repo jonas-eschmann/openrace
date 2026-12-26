@@ -7,7 +7,7 @@ namespace rl_tools::racing{
     // everything that decides how fast and how cautious the resulting policy is
     template <typename T>
     struct Task{
-        static constexpr T SPEED_LIMIT = 1.0;              // m/s, soft: 1.0 gives 1.3 on average; raise it and warm-start for faster laps
+        static constexpr T SPEED_LIMIT = 1.5;              // m/s, soft: 1.0 gives 1.3 on average, 1.5 gives 1.8; raise it and warm-start for faster laps
         static constexpr T PROGRESS = 3.0;                 // per metre towards the next passage
         static constexpr T OVERSPEED = 4.0;                // per (m/s above the limit)^2 and second
         static constexpr T CRASH = 20.0;
@@ -21,7 +21,7 @@ namespace rl_tools::racing{
         static constexpr T SENSING_SEVERITY = 2.4;        // training exaggerates the measured detector faults by this factor: the policy flies wider and keeps more gates in view (1.6: 17 of 128 rendered flights crashed, 2.4: 4)
         static constexpr T HOVER_START = 0.15;
         static constexpr T HOVER_ERROR = 0.4;              // the estimator has settled during the hover: share of the initial uncertainty that is left
-        static constexpr T EASIEST_ERRORS = 0, HARDEST_ERRORS = 0.9; // range of the level of every factor in src/stress.h; from scratch only 0.5 works, then warm-start with 0.9
+        static constexpr T EASIEST_ERRORS = 0, HARDEST_ERRORS = 0.7; // range of the level of every factor in src/stress.h; from scratch only 0.5 at 1.0 m/s works, then warm-start
         static constexpr int EPISODE_STEP_LIMIT = 1500;
         static constexpr bool ESTIMATOR_IN_LOOP = true;
         static constexpr bool HOVER = false;
@@ -45,6 +45,14 @@ namespace rl_tools::racing{
         static constexpr T PATH_START = 0.5; // share of the episodes that begin on the way through the box
         static constexpr T FLOOR_START = 0.25, GROUND_HEIGHT = 0.03, AIRBORNE = 0.08;
         static constexpr int EPISODE_STEP_LIMIT = 1000;
+        static constexpr T STOP_START = 0; // share of the episodes that begin at the finish of the race
+    };
+    // Brings the aircraft from the finish of the race to the hover point, without turning the camera away from the box: the hover task, begun the way the race policy crosses the last window
+    template <typename T>
+    struct StopTask: HoverTask<T>{
+        static constexpr T STOP_START = 0.8, PATH_START = 0, FLOOR_START = 0;
+        static constexpr T UNCERTAINTY = 20;
+        static constexpr int EPISODE_STEP_LIMIT = 400;
     };
     // what the trained detector does to the ideal marks; the numbers are what evaluate_rendered prints for flights in unseen rooms
     template <typename T>
@@ -338,6 +346,17 @@ namespace rl_tools::racing{
             integral[i] = math::clamp(device.math, integral[i] + SPEC::DT*math::clamp(device.math, reference[i] - position[i], (T)-0.3, (T)0.3), -TASK::INTEGRAL_LIMIT, TASK::INTEGRAL_LIMIT);
         }
     }
+    // where the way back to the start begins when the race is over
+    template <typename SPEC, typename DEVICE>
+    RL_TOOLS_FUNCTION_PLACEMENT void stop_reference(DEVICE& device, EnvironmentState<SPEC>& state){
+        using T = typename SPEC::T;
+        constexpr T BRAKING = 0.15; // s
+        for(int i = 0; i < 3; i++){
+            state.reference[i] = i == 2 ? SPEC::COURSE::start(2) : state.estimate.position[i] + BRAKING*state.estimate.velocity[i];
+            state.reference_velocity[i] = state.integral[i] = 0;
+        }
+        state.reference[0] = math::min(device.math, state.reference[0], (T)-0.75);
+    }
     // moves the reference along the shuttle until `end`; it waits for an aircraft that lags behind or does not know its position
     template <typename SPEC, typename DEVICE>
     RL_TOOLS_FUNCTION_PLACEMENT void follow_path(DEVICE& device, EnvironmentState<SPEC>& state, typename SPEC::T end, typename SPEC::T pace = 1){
@@ -509,6 +528,24 @@ namespace rl_tools{
         if constexpr(SPEC::TASK::HOVER){
             using TASK = typename SPEC::TASK;
             const T kind = uniform(0, 1);
+            if(uniform(0, 1) < TASK::STOP_START){ // what test_race shows at 1.0 to 1.5 m/s, and some more on all sides
+                position[0] = uniform(-0.68, -0.34);
+                position[1] = uniform(0.32, 0.64);
+                position[2] = uniform(0.16, 0.42);
+                velocity[0] = uniform(-1.9, -0.4);
+                velocity[1] = uniform(-1.5, 0);
+                velocity[2] = uniform(-0.4, 0.7);
+                start_from(device, env, p, state, position, velocity, uniform(-0.7, 0.2), uniform(0.3, 0.9), uniform(0, 0.7), 0, TASK::HOVER_ERROR, rng);
+                const T rate[3] = {uniform(-4.5, 0), uniform(-1.5, 4.5), uniform(0, 2.5)};
+                for(int i = 0; i < 3; i++){
+                    state.vehicle.body.angular_velocity[i] = state.estimator.mean.rate[i] = state.estimate.rate[i] = rate[i];
+                }
+                state.airborne = true;
+                state.path = -1000; // stays at the start
+                state.heading = COURSE::start(3);
+                stop_reference<SPEC>(device, state);
+                return;
+            }
             if(kind > 1 - TASK::PATH_START){
                 const T path = uniform(0, 2*COURSE::CROSSING_SECONDS);
                 T goal[3], ahead[3], heading, later;

@@ -30,7 +30,10 @@ namespace rlt = rl_tools;
 using DEVICE = rlt::devices::DEVICE_FACTORY<>;
 using DEVICE_GPU = rlt::devices::DEVICE_FACTORY_CUDA<>;
 using namespace config;
-#ifdef TRAIN_HOVER
+#if defined(TRAIN_STOP)
+using TRAINED = STOP_ENVIRONMENT;
+constexpr const char *NAME = "/stop.tar", *CURVE = "/stop-curve.csv", *TRAJECTORIES = "/stop-trajectories.csv";
+#elif defined(TRAIN_HOVER)
 using TRAINED = HOVER_ENVIRONMENT;
 constexpr const char *NAME = "/hover.tar", *CURVE = "/hover-curve.csv", *TRAJECTORIES = "/hover-trajectories.csv";
 #else

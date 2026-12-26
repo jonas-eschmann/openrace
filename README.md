@@ -8,7 +8,7 @@ T4U v3 + kepyur --raw frames--> lens correction -> CNN: 32 marks on the gates ->
                                                                                  +--- sent commands --+
 ```
 
-The video link carries no IMU data, so the filter predicts with the commands that were sent and corrects with the marks. It runs 40 ms in the past, where the newest frame was exposed, and replays the commands since then. The policies never see an image. One takes off and hovers, another one races; a model-based controller returns after the last lap and lands.
+The video link carries no IMU data, so the filter predicts with the commands that were sent and corrects with the marks. It runs 40 ms in the past, where the newest frame was exposed, and replays the commands since then. The policies never see an image. One takes off and hovers, another one races; a third one stops after the last lap, and a model-based controller lands.
 
 | Part | File |
 |---|---|
@@ -29,7 +29,7 @@ The video link carries no IMU data, so the filter predicts with the commands tha
 
 ## Train
 
-RLtools is pinned as a submodule: `git submodule update --init external/rl-tools` fetches it. `external/docs` holds the reference notes and is not needed to build. To build against a checkout under development, configure with `-DRL_TOOLS_ROOT=/vm/git/rl-tools`. The Python scripts need numpy, scipy and Pillow, and `visualize_flight.py` also ffmpeg.
+RLtools is pinned as a submodule: `git submodule update --init external/rl-tools` fetches it. To build against a checkout under development, configure with `-DRL_TOOLS_ROOT=/vm/git/rl-tools`. The Python scripts need numpy, scipy and Pillow, and `visualize_flight.py` also ffmpeg.
 
 ```bash
 CUDACXX=/usr/local/cuda/bin/nvcc cmake -S . -B /vm/data/drone-racing/build -DCMAKE_BUILD_TYPE=Release
@@ -144,9 +144,12 @@ Raise `SPEED_LIMIT` in `src/environment.h` and continue from the previous policy
 |---|---|---|---|---|
 | `final/7`, 2.2 m/s, trained before the aircraft was identified | 5.4 s | 34 % | 62 % | 84.5 % |
 | `final/8`, 1.0 m/s | 5.3 s | 0 % | 2 % | 9.5 % |
-| 1.5 m/s (`analysis/race/policy_1.5.tar`) | 4.5 s | 6.5 % | 19.5 % | 21 % |
+| 1.5 m/s with the position controller after the finish | 4.5 s | 6.5 % | 20.5 % | 21.5 % |
+| `final/9`, 1.5 m/s with the stop policy | 4.5 s | 0 % | 0.5 % | 6 % |
 
-With 300 other flights, `final/8` fails in 0.7, 5 and 12.3 %. Nearly all failures at 1.5 m/s happen after the finish, where the position controller brakes and loses sight of the marks: that has to be solved before going faster.
+With 300 other flights, `final/8` fails in 0.7, 5 and 12.3 %. At 1.5 m/s the position controller brakes too hard after the finish, reverses and pitches the nose up, so that the camera sees only the ceiling. `stop.tar`, if it lies next to `policy.tar`, replaces it: the hover network trained from the states in which the race ends (`train_stop OUTPUT SEED HOVER.tar`, `StopTask`), until the hover policy takes over below 0.35 m/s. With 300 other flights of three laps, `final/9` fails in 0.7, 3 and 17.3 %.
+
+On rendered video in real time (`tests/loopback.py`, errors 0 to 0.75), 14 of 15 simulated aircraft landed; the other one (seed 6: drag 0.46 instead of 0.9, slow motors) flies up to 2.5 m/s and hits a gate in 7 of 9 tries. The real aircraft is not like it: it flew `final/8` in 5.2 to 5.3 s per lap (4 laps, never closer than 12 cm to the fabric by its own estimate), as the nominal model does, and that one in 4.8 s.
 
 Earlier results, with an aircraft model that has since been replaced and without model errors:
 
@@ -170,7 +173,7 @@ What limits speed on the real aircraft is how well the constants of bring-up ste
 
 ## Known weaknesses
 
-The stop after the last lap is the least reliable part: about one simulated flight in ten touches something or loses its position there. A slow rate loop is the most dangerous modelling error for the race: at 60 % of the assumed gain most simulated flights crash.
+Without `stop.tar`, the stop after the last lap is the least reliable part: about one simulated flight in ten touches something or loses its position there. A slow rate loop is the most dangerous modelling error for the race: at 60 % of the assumed gain most simulated flights crash.
 
 The hover policy has a dial, `fly --smoothness` from 0 (holds the position tightly) to 1 (calm), 0.5 by default. It is an input of the network; in training every episode draws it, and it sets the price of shaking (acceleration and body rates) against position error. Turning it up is only worth something in still air. Simulation, 800 to 1500 flights per number, position error and acceleration (both rms) with the training randomisation, then failures with all errors of `src/stress.h` at three quarters of their width:
 
@@ -188,4 +191,3 @@ The first two real crossings ended in the middle of the box. Closer than 40 cm t
 
 The half turn between the gates is the weak point: only 5 to 7 marks are visible there, 25 cm away, where a gate that is 1 cm off its surveyed place moves them by 5 pixels (`LAYOUT_STD`). Turning more slowly makes it worse. `final/6/hover.tar` was trained from `final/5` for 1500 iterations with the path in half of the episodes, before `LAYOUT_STD` existed; training again with it did not help. With the previous model and hover policy, with text over the lower part of the picture and half of the marks missing, as in the first real flights, the hover policy fails in 4 % (training randomisation) and 12 % (half width) of 600 flights: turn off the on-screen display.
 
-When no gate is in view the filter is blind. `external/docs` closes that gap by also matching the video against a scan of the room; here the policy is only trained to keep gates in view and the pilot aborts after 0.6 s.

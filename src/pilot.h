@@ -15,6 +15,8 @@ namespace pilot{
     constexpr T LOST_UNCERTAINTY = 0.3, ARENA_MARGIN = 0.25; // beyond these the motors are cut
     constexpr int MAX_TICKS_WITHOUT_MARKS = 60;
     constexpr int SETTLED_TICKS = 60;
+    constexpr int STOP_TICKS = 50;
+    constexpr T STOPPED_SPEED = 0.35; // m/s
     constexpr T FLOOR_TOLERANCE = 0.08;
     constexpr int MAX_MISFITS = 30; // frames on the floor with an implausible match until the search starts again
     constexpr T LIFTING = 0.75, RESTING = 0.25; // share of the weight that the thrust carries when a manual flight begins and ends
@@ -41,7 +43,9 @@ namespace pilot{
         bool learned_hover = false; // use hover_policy instead of the position controller to take off and hover
         bool manual = false;
         T sticks[4] = {0, 0, 0, 0}; // commands of the person
-        HOVER_ACTOR hover_policy;
+        bool learned_stop = false;  // use stop_policy instead of the position controller after the race
+        bool stopped = false;       // after the race: slow enough for hover_policy
+        HOVER_ACTOR hover_policy, stop_policy;
         HOVER_ACTOR::Buffer<> hover_buffer;
         rl_tools::Tensor<rl_tools::tensor::Specification<T, TI, HOVER_ACTOR::INPUT_SHAPE>> hover_observation;
         rl_tools::Tensor<rl_tools::tensor::Specification<T, TI, actor::FORWARD<1>::INPUT_SHAPE>> observation;
@@ -54,6 +58,7 @@ namespace rl_tools{
         malloc(device, p.policy);
         malloc(device, p.buffer);
         malloc(device, p.hover_policy);
+        malloc(device, p.stop_policy);
         malloc(device, p.hover_buffer);
         malloc(device, p.hover_observation);
         malloc(device, p.observation);
@@ -64,6 +69,7 @@ namespace rl_tools{
         free(device, p.policy);
         free(device, p.buffer);
         free(device, p.hover_policy);
+        free(device, p.stop_policy);
         free(device, p.hover_buffer);
         free(device, p.hover_observation);
         free(device, p.observation);
@@ -138,10 +144,11 @@ namespace rl_tools{
         using namespace config;
         auto& s = p.tracker;
         racing::follow_path<ENVIRONMENT_SPEC>(device, s, s.path < 0 ? (T)-1 : p.crossings*COURSE::CROSSING_SECONDS - COURSE::REST_SECONDS, p.pace);
-        racing::write_hover_observation<HOVER_SPEC>(device, s.estimate, s.reference, s.reference_velocity, s.integral, uncertainty, s.actions, p.smoothness, s.heading, s.heading_rate, [&](int i, T value){
+        const bool stopping = p.phase == pilot::Phase::RETURN && !p.stopped;
+        racing::write_hover_observation<HOVER_SPEC>(device, s.estimate, s.reference, s.reference_velocity, s.integral, uncertainty, s.actions, stopping ? (T)0 : p.smoothness, s.heading, s.heading_rate, [&](int i, T value){
             set(device, p.hover_observation, value, 0, 0, i);
         });
-        evaluate(device, p.hover_policy, p.hover_observation, p.action, p.hover_buffer, rng, Mode<mode::Evaluation<>>{});
+        evaluate(device, stopping ? p.stop_policy : p.hover_policy, p.hover_observation, p.action, p.hover_buffer, rng, Mode<mode::Evaluation<>>{});
         T output[4], action[4];
         for(TI i = 0; i < 4; i++){
             output[i] = get(device, p.action, 0, 0, i);
@@ -248,7 +255,8 @@ namespace rl_tools{
             case Phase::RETURN:{
                 constexpr T RECOVERY_RATE = 5, TURN_RATE = 6; // rad/s; faster turns blur the marks away
                 T climb = 0, distance = 0;
-                const bool learned = p.learned_hover && p.phase == Phase::HOVER;
+                const bool learned = p.phase == Phase::HOVER ? p.learned_hover : p.learned_stop;
+                p.stopped = p.stopped || (p.ticks > pilot::STOP_TICKS && racing::norm(device, m.velocity) < pilot::STOPPED_SPEED && uncertainty < pilot::CERTAIN);
                 if(learned){
                     hover(device, p, uncertainty, command, rng);
                 }
@@ -265,6 +273,9 @@ namespace rl_tools{
                 p.settled = distance < (T)0.12 && racing::norm(device, m.velocity) < (T)0.4 && uncertainty < (T)0.08 ? p.settled + 1 : 0;
                 if(p.settled > pilot::SETTLED_TICKS){
                     if(p.phase == Phase::RETURN){
+                        for(int i = 0; i < 3; i++){
+                            p.reference[i] = learned ? s.reference[i] : p.reference[i];
+                        }
                         enter(Phase::LAND);
                     }
                     else if(p.crossings > 0){
@@ -296,6 +307,10 @@ namespace rl_tools{
                         p.integral[i] = 0;
                     }
                     p.reference[0] = math::min(device.math, p.reference[0], (T)-0.75);
+                    s.path = -1;
+                    s.heading = COURSE::start(3);
+                    racing::stop_reference<ENVIRONMENT_SPEC>(device, s);
+                    p.stopped = false;
                     enter(Phase::RETURN);
                 }
                 break;

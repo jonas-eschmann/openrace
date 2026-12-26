@@ -17,6 +17,11 @@ target_compile_definitions(train_hover PRIVATE TRAIN_HOVER)
 target_link_libraries(train_hover PRIVATE RLtools::RLtools)
 set_target_properties(train_hover PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
 
+add_executable(train_stop src/train_policy.cu) # and for the stop after the race
+target_compile_definitions(train_stop PRIVATE TRAIN_STOP)
+target_link_libraries(train_stop PRIVATE RLtools::RLtools)
+set_target_properties(train_stop PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+
 enable_testing()
 add_executable(test_simulator tests/test_simulator.cpp)
 target_link_libraries(test_simulator PRIVATE RLtools::RLtools)
