@@ -30,45 +30,53 @@ namespace rlt = rl_tools;
 using DEVICE = rlt::devices::DEVICE_FACTORY<>;
 using DEVICE_GPU = rlt::devices::DEVICE_FACTORY_CUDA<>;
 using namespace config;
+#ifdef TRAIN_HOVER
+using TRAINED = HOVER_ENVIRONMENT;
+constexpr const char* NAME = "/hover.tar";
+#else
+using TRAINED = ENVIRONMENT;
+constexpr const char* NAME = "/policy.tar";
+#endif
+using TRAINED_TASK = TRAINED::SPEC::TASK;
 using RNG = typename DEVICE::SPEC::RANDOM::ENGINE<>;
 using RNG_GPU = rlt::devices::random::CUDA::ENGINE<rlt::devices::random::CUDA::Specification<TI, N_ENVIRONMENTS>>;
-using BATCH = rlt::rl::environments::batch::Independent<rlt::rl::environments::batch::Specification<ENVIRONMENT, N_ENVIRONMENTS>>;
+using BATCH = rlt::rl::environments::batch::Independent<rlt::rl::environments::batch::Specification<TRAINED, N_ENVIRONMENTS>>;
 namespace models = rlt::nn_models;
 using CRITIC_MODULE = models::sequential::Module<models::mlp::BindConfiguration<models::mlp::Configuration<TYPE_POLICY, TI, 1, 3, CRITIC_HIDDEN_DIM, actor::RELU, actor::IDENTITY>>>;
 using CAPABILITY_ADAM = rlt::nn::capability::Gradient<rlt::nn::parameters::Adam, true>;
-using ACTOR_TYPE = models::sequential::Build<CAPABILITY_ADAM, actor::MODULE, actor::INPUT_SHAPE<ENVIRONMENT::Observation, BATCH_SIZE>>;
-using CRITIC_TYPE = models::sequential::Build<CAPABILITY_ADAM, CRITIC_MODULE, actor::INPUT_SHAPE<ENVIRONMENT::ObservationPrivileged, BATCH_SIZE>>;
+using ACTOR_TYPE = models::sequential::Build<CAPABILITY_ADAM, actor::MODULE, actor::INPUT_SHAPE<TRAINED::Observation, BATCH_SIZE>>;
+using CRITIC_TYPE = models::sequential::Build<CAPABILITY_ADAM, CRITIC_MODULE, actor::INPUT_SHAPE<TRAINED::ObservationPrivileged, BATCH_SIZE>>;
 using OPTIMIZER = rlt::nn::optimizers::Adam<rlt::nn::optimizers::adam::Specification<TYPE_POLICY, TI, ADAM_PARAMETERS, true>>;
 using PPO_SPEC = rlt::rl::algorithms::ppo::Specification<TYPE_POLICY, TI, BATCH, ACTOR_TYPE, CRITIC_TYPE, PPO_PARAMETERS>;
 using PPO_TYPE = rlt::rl::algorithms::PPO<PPO_SPEC>;
 using PPO_BUFFERS = rlt::rl::algorithms::ppo::Buffers<rlt::rl::algorithms::ppo::BufferSpecification<PPO_SPEC, true>>;
 namespace on_policy_runner = rlt::rl::components::on_policy_runner;
-using RUNNER_SPEC = on_policy_runner::Specification<TYPE_POLICY, BATCH, typename ACTOR_TYPE::template State<true>, ENVIRONMENT::Observation, ENVIRONMENT::ObservationPrivileged, T, T, ENVIRONMENT::EPISODE_STEP_LIMIT, false, true, PPO_PARAMETERS::BOOTSTRAP_TRUNCATIONS>;
+using RUNNER_SPEC = on_policy_runner::Specification<TYPE_POLICY, BATCH, typename ACTOR_TYPE::template State<true>, TRAINED::Observation, TRAINED::ObservationPrivileged, T, T, TRAINED::EPISODE_STEP_LIMIT, false, true, PPO_PARAMETERS::BOOTSTRAP_TRUNCATIONS>;
 using RUNNER = rlt::rl::components::OnPolicyRunner<RUNNER_SPEC>;
 using RUNNER_BUFFER = on_policy_runner::Buffer<RUNNER_SPEC>;
 using DATASET_SPEC = on_policy_runner::DatasetSpecification<RUNNER_SPEC, ROLLOUT_STEPS, true>;
 using DATASET = on_policy_runner::Dataset<DATASET_SPEC>;
-using HOST_STATES = rlt::Tensor<rlt::tensor::Specification<ENVIRONMENT::State, TI, rlt::tensor::Shape<TI, N_ENVIRONMENTS>>>;
+using HOST_STATES = rlt::Tensor<rlt::tensor::Specification<TRAINED::State, TI, rlt::tensor::Shape<TI, N_ENVIRONMENTS>>>;
 
 double seconds_since(const std::chrono::steady_clock::time_point& start){
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
 void configure(BATCH& batch, T hover_start, T severity, T caution = 1){
-    std::vector<ENVIRONMENT> environments(N_ENVIRONMENTS);
+    std::vector<TRAINED> environments(N_ENVIRONMENTS);
     for(auto& environment: environments){
         environment.hover_start = hover_start;
         environment.severity = severity;
         environment.caution = caution;
     }
-    cudaMemcpy(rlt::data(batch.environments), environments.data(), environments.size()*sizeof(ENVIRONMENT), cudaMemcpyHostToDevice);
+    cudaMemcpy(rlt::data(batch.environments), environments.data(), environments.size()*sizeof(TRAINED), cudaMemcpyHostToDevice);
 }
 // deterministic policy, randomized vehicles and layouts, full detector-model/estimator loop
 void evaluate_policy(DEVICE_GPU& device_gpu, DEVICE& device, BATCH& environment, RUNNER& runner, RUNNER_BUFFER& runner_buffer, ACTOR_TYPE& policy, typename ACTOR_TYPE::template Buffer<true>& actor_buffer, RNG_GPU& rng_gpu, const std::string& trajectory_path){
     using namespace rl_tools;
     HOST_STATES states;
     malloc(device, states);
-    rlt::Tensor<rlt::tensor::Specification<T, TI, rlt::tensor::Shape<TI, N_ENVIRONMENTS, ENVIRONMENT::Observation::DIM>>> observations;
+    rlt::Tensor<rlt::tensor::Specification<T, TI, rlt::tensor::Shape<TI, N_ENVIRONMENTS, TRAINED::Observation::DIM>>> observations;
     malloc(device_gpu, observations);
     reset(device_gpu, runner, environment, rng_gpu);
     std::vector<int> crash_step(N_ENVIRONMENTS, 0), passed(N_ENVIRONMENTS, 0);
@@ -80,7 +88,7 @@ void evaluate_policy(DEVICE_GPU& device_gpu, DEVICE& device, BATCH& environment,
     std::ofstream trajectory(trajectory_path);
     trajectory << "environment,step,x,y,z,qw,qx,qy,qz,vx,vy,vz,ex,ey,ez,std,target,throttle,p,q,r\n";
     for(TI step_i = 1; step_i <= EVALUATION_STEPS; step_i++){
-        observe(device_gpu, environment, runner.env_parameters, runner.states, ENVIRONMENT::Observation{}, observations, rng_gpu);
+        observe(device_gpu, environment, runner.env_parameters, runner.states, TRAINED::Observation{}, observations, rng_gpu);
         auto inputs = reshape_row_major(device_gpu, observations, typename ACTOR_TYPE::INPUT_SHAPE{});
         auto actions = reshape_row_major(device_gpu, runner_buffer.actions, typename ACTOR_TYPE::OUTPUT_SHAPE{});
         evaluate(device_gpu, policy, inputs, actions, actor_buffer, rng_gpu, rlt::Mode<rlt::mode::Evaluation<>>{});
@@ -195,7 +203,7 @@ int main(int argc, char** argv){
     BATCH environment;
     malloc(device_gpu, environment);
     init(device_gpu, environment);
-    configure(environment, TASK::HOVER_START, TASK::SENSING_SEVERITY);
+    configure(environment, TRAINED_TASK::HOVER_START, TRAINED_TASK::SENSING_SEVERITY);
     PPO_TYPE ppo_cpu, ppo;
     OPTIMIZER actor_optimizer_cpu, critic_optimizer_cpu, actor_optimizer, critic_optimizer;
     malloc(device, ppo_cpu);
@@ -203,7 +211,7 @@ int main(int argc, char** argv){
     malloc(device, critic_optimizer_cpu);
     init(device, ppo_cpu, actor_optimizer_cpu, critic_optimizer_cpu, rng);
     if(argc == 4){
-        load_actor(device, ppo_cpu.actor, argv[3]);
+        load_actor<TRAINED::Observation>(device, ppo_cpu.actor, argv[3]);
     }
     malloc(device_gpu, ppo);
     malloc(device_gpu, actor_optimizer);
@@ -239,7 +247,7 @@ int main(int argc, char** argv){
         const T remaining = 1 - (T)iteration/ITERATIONS;
         if(argc == 3 && iteration <= CURRICULUM && iteration % 10 == 0){ // under full difficulty from the start, hovering is the best the policy finds
             const T difficulty = (T)iteration/CURRICULUM;
-            configure(environment, TASK::HOVER_START, TASK::SENSING_SEVERITY*(EASIEST_SEVERITY + (1 - EASIEST_SEVERITY)*difficulty), EASIEST_CAUTION + (1 - EASIEST_CAUTION)*difficulty);
+            configure(environment, TRAINED_TASK::HOVER_START, TRAINED_TASK::SENSING_SEVERITY*(EASIEST_SEVERITY + (1 - EASIEST_SEVERITY)*difficulty), EASIEST_CAUTION + (1 - EASIEST_CAUTION)*difficulty);
         }
         get_ref(device, actor_optimizer_cpu.parameters, (TI)0).alpha = FINAL_LEARNING_RATE + (INITIAL_LEARNING_RATE - FINAL_LEARNING_RATE)*remaining;
         copy(device, device_gpu, actor_optimizer_cpu.parameters, critic_optimizer.parameters);
@@ -276,7 +284,7 @@ int main(int argc, char** argv){
     }
     cudaDeviceSynchronize();
     copy(device_gpu, device, ppo.actor, ppo_cpu.actor);
-    save_actor(device, ppo_cpu.actor, output + "/policy.tar");
+    save_actor<TRAINED::Observation>(device, ppo_cpu.actor, output + NAME);
     const double training_seconds = seconds_since(start);
     std::cout << "training took " << training_seconds << " s for " << ITERATIONS*DATASET_SPEC::STEPS_TOTAL << " steps" << std::endl;
     metra::log("drone-racing/policy/training-seconds", training_seconds);

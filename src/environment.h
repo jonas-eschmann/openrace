@@ -1,5 +1,6 @@
 #pragma once
 #include "estimator.h"
+#include "stress.h"
 #include <rl_tools/rl/environments/operations_generic.h>
 
 namespace rl_tools::racing{
@@ -22,6 +23,21 @@ namespace rl_tools::racing{
         static constexpr T HOVER_ERROR = 0.4;              // the estimator has settled during the hover: share of the initial uncertainty that is left
         static constexpr int EPISODE_STEP_LIMIT = 1500;
         static constexpr bool ESTIMATOR_IN_LOOP = true;
+        static constexpr bool HOVER = false;
+    };
+    // Take-off and hover: follow a slowly moving reference with an aircraft, link and camera that differ as much from the model as is still plausible
+    template <typename T>
+    struct HoverTask: Task<T>{
+        static constexpr bool HOVER = true;
+        static constexpr T SENSING_SEVERITY = 2;
+        static constexpr T CRASH = 10;
+        static constexpr T POSITION = 6, POSITION_SCALE = 0.1;  // per second: distance to the reference beyond the scale costs linearly, below it quadratically
+        static constexpr T VELOCITY = 1.0, HEADING = 2.0, RATE = 0.03, CHANGE = 0.15, UNCERTAINTY = 4;
+        static constexpr T THROTTLE_AUTHORITY = 0.5, RATE_AUTHORITY = 0.4; // share of the action range of the race policy
+        static constexpr T REFERENCE_SPEED = 0.4, INTEGRAL_LIMIT = 0.5;
+        static constexpr T LOST_UNCERTAINTY = 0.3;              // the pilot cuts the motors
+        static constexpr T FLOOR_START = 0.4, GROUND_HEIGHT = 0.03, AIRBORNE = 0.08;
+        static constexpr int EPISODE_STEP_LIMIT = 1000;
     };
     // what the trained detector does to the ideal marks; the numbers are what evaluate_rendered prints for flights in unseen rooms
     template <typename T>
@@ -58,12 +74,13 @@ namespace rl_tools::racing{
         Mount<T> mount;
         T focal_scale;
         T latency; // ticks
+        stress::Disturbance<T> disturbance;
     };
     template <typename SPEC>
     struct EnvironmentState{
         using T = typename SPEC::T;
         using TI = typename SPEC::TI;
-        static constexpr int POSES = SPEC::LATENCY_TICKS + 3;
+        static constexpr int POSES = SPEC::LATENCY_TICKS + 5;
         VehicleState<T, TI> vehicle;
         T actions[SPEC::HISTORY][4];            // newest first
         T poses[POSES][7];                      // newest first
@@ -75,18 +92,21 @@ namespace rl_tools::racing{
         int passed;                             // passages since the reset
         int marks_used;
         T nearest;                              // smallest gate clearance during the last step
+        stress::DisturbanceState<T> disturbance;
+        T reference[3], reference_velocity[3], integral[3]; // only used by the hover task: metres, m/s, metres times seconds
+        bool airborne;
         bool crashed;
     };
     template <typename T_SPEC>
     struct Observation{
         using TI = typename T_SPEC::TI;
-        static constexpr TI DIM = 3 + 3 + 9 + 3 + 3 + 1 + 1 + 12*T_SPEC::LOOKAHEAD + 4*T_SPEC::HISTORY;
+        static constexpr TI DIM = 3 + 3 + 9 + 3 + 3 + 1 + 1 + (T_SPEC::TASK::HOVER ? 6 : 12*T_SPEC::LOOKAHEAD) + 4*T_SPEC::HISTORY;
         using SHAPE = tensor::Shape<TI, DIM>;
     };
     template <typename T_SPEC>
     struct ObservationPrivileged{
         using TI = typename T_SPEC::TI;
-        static constexpr TI DIM = Observation<T_SPEC>::DIM + 3 + 3 + 3 + 10;
+        static constexpr TI DIM = Observation<T_SPEC>::DIM + 3 + 3 + 3 + 10 + (T_SPEC::TASK::HOVER ? 11 : 0);
         using SHAPE = tensor::Shape<TI, DIM>;
     };
     template <typename T_SPEC>
@@ -234,6 +254,61 @@ namespace rl_tools::racing{
         }
         return n;
     }
+    // the same for the hover policy; everything horizontal is expressed in the heading of the box
+    template <typename SPEC, typename DEVICE, typename T, typename SET>
+    RL_TOOLS_FUNCTION_PLACEMENT int write_hover_observation(DEVICE& device, const Motion<T>& m, const T reference[3], const T reference_velocity[3], const T integral[3], T uncertainty, const T actions[][4], SET&& write){
+        T R[9];
+        quaternion_to_matrix(m.orientation, R);
+        int n = 0;
+        for(int i = 0; i < 3; i++){
+            write(n++, 4*math::clamp(device.math, m.position[i] - reference[i], (T)-0.5, (T)0.5));
+        }
+        for(int i = 0; i < 3; i++){
+            write(n++, 2*m.velocity[i]);
+        }
+        for(int i = 0; i < 9; i++){
+            write(n++, R[i]);
+        }
+        for(int i = 0; i < 3; i++){
+            write(n++, m.rate[i]/3);
+        }
+        for(int i = 0; i < 3; i++){
+            write(n++, m.rate_acceleration[i]/100);
+        }
+        write(n++, (m.thrust_scale*m.acceleration - SPEC::VEHICLE::GRAVITY)/5);
+        write(n++, uncertainty*10);
+        for(int i = 0; i < 3; i++){
+            write(n++, 2*reference_velocity[i]);
+        }
+        for(int i = 0; i < 3; i++){
+            write(n++, 4*integral[i]);
+        }
+        for(int age = 0; age < SPEC::HISTORY; age++){
+            for(int i = 0; i < 4; i++){
+                write(n++, actions[age][i]*2);
+            }
+        }
+        return n;
+    }
+    // policy output -> the action the simulator and the filter use
+    template <typename TASK, typename DEVICE, typename T>
+    RL_TOOLS_FUNCTION_PLACEMENT void hover_action(DEVICE& device, const T output[4], T action[4]){
+        for(int i = 0; i < 4; i++){
+            action[i] = (i == 0 ? TASK::THROTTLE_AUTHORITY : TASK::RATE_AUTHORITY)*math::clamp(device.math, output[i], (T)-1, (T)1);
+        }
+    }
+    // moves the reference towards the goal and integrates the remaining error
+    template <typename SPEC, typename DEVICE, typename T>
+    RL_TOOLS_FUNCTION_PLACEMENT void advance_reference(DEVICE& device, const T goal[3], const T position[3], T reference[3], T velocity[3], T integral[3]){
+        using TASK = typename SPEC::TASK;
+        const T limit = TASK::REFERENCE_SPEED*SPEC::DT;
+        for(int i = 0; i < 3; i++){
+            const T move = math::clamp(device.math, goal[i] - reference[i], -limit, limit);
+            reference[i] += move;
+            velocity[i] = move/SPEC::DT;
+            integral[i] = math::clamp(device.math, integral[i] + SPEC::DT*math::clamp(device.math, reference[i] - position[i], (T)-0.3, (T)0.3), -TASK::INTEGRAL_LIMIT, TASK::INTEGRAL_LIMIT);
+        }
+    }
     template <typename SPEC>
     RL_TOOLS_FUNCTION_PLACEMENT void true_motion(const EnvironmentState<SPEC>& state, Motion<typename SPEC::T>& m){
         const auto& body = state.vehicle.body;
@@ -268,7 +343,7 @@ namespace rl_tools{
     RL_TOOLS_FUNCTION_PLACEMENT void init(DEVICE&, racing::Environment<SPEC>&){ }
 
     template <typename DEVICE, typename SPEC, typename RNG>
-    RL_TOOLS_FUNCTION_PLACEMENT void sample_initial_parameters(DEVICE& device, racing::Environment<SPEC>&, racing::EnvironmentParameters<SPEC>& p, RNG& rng){
+    RL_TOOLS_FUNCTION_PLACEMENT void sample_initial_parameters(DEVICE& device, racing::Environment<SPEC>& env, racing::EnvironmentParameters<SPEC>& p, RNG& rng){
         using namespace racing;
         using T = typename SPEC::T;
         using TASK = typename SPEC::TASK;
@@ -302,6 +377,14 @@ namespace rl_tools{
         }
         p.focal_scale = 1 + uniform((T)0.015);
         p.latency = SPEC::LATENCY_TICKS + uniform((T)0.5);
+        p.disturbance = {};
+        if constexpr(TASK::HOVER){
+            T level[stress::FACTORS];
+            for(int i = 0; i < stress::FACTORS; i++){
+                level[i] = env.caution*random::uniform_real_distribution(device.random, (T)0, (T)1, rng);
+            }
+            stress::widen<SPEC>(device, p, level, rng);
+        }
     }
     template <typename SPEC, typename DEVICE, typename T>
     RL_TOOLS_FUNCTION_PLACEMENT void nominal_mount(DEVICE& device, racing::Mount<T>& mount){
@@ -371,6 +454,37 @@ namespace rl_tools{
             return random::uniform_real_distribution(device.random, low, high, rng);
         };
         T position[3], velocity[3] = {0, 0, 0};
+        if constexpr(SPEC::TASK::HOVER){
+            using TASK = typename SPEC::TASK;
+            const bool floor = uniform(0, 1) < TASK::FLOOR_START;
+            for(int i = 0; i < 3; i++){
+                position[i] = COURSE::start(i) + (floor ? uniform(-0.06, 0.06) : uniform(-0.15, 0.15));
+                velocity[i] = floor ? (T)0 : uniform(-0.5, 0.5);
+            }
+            position[2] = floor ? TASK::GROUND_HEIGHT : position[2];
+            const T tilt = floor ? (T)0 : (T)0.25;
+            start_from(device, env, p, state, position, velocity, uniform(-0.2, 0.2), uniform(-tilt, tilt), uniform(-tilt, tilt), 0, (T)1, rng);
+            state.airborne = !floor;
+            for(int i = 0; i < 3; i++){
+                state.reference[i] = floor ? state.estimate.position[i] : COURSE::start(i) + uniform(-0.1, 0.1);
+            }
+            if(floor){ // as at the end of the spool-up: the model knows neither the weight nor the thrust
+                state.estimator.mean.thrust_scale = 1;
+                for(int i = 0; i < 3; i++){
+                    state.estimator.mean.velocity[i] = 0;
+                }
+                for(int i = 0; i < 4; i++){
+                    state.vehicle.body.rpm[i] *= (T)0.8;
+                }
+                const T throttle = random::uniform_real_distribution(device.random, (T)0.12, (T)0.25, rng);
+                for(int age = 0; age < SPEC::HISTORY; age++){
+                    state.actions[age][0] = (throttle - (T)0.3)/(T)0.7;
+                }
+                state.estimator.mean.acceleration = nominal_acceleration<typename SPEC::VEHICLE>(device, throttle);
+                replay<SPEC>(device, state.estimator, state.actions, state.estimate);
+            }
+            return;
+        }
         T yaw = 0, pitch = 0, roll = 0;
         int target = 0;
         bool found = false;
@@ -435,7 +549,7 @@ namespace rl_tools{
         state.nearest = 1e3;
         for(int substep = 0; substep < SPEC::SUBSTEPS; substep++){
             int age = 0;
-            while(age < 3 && substep*dt + age*SPEC::DT < p.vehicle.command_delay){
+            while(age < 5 && substep*dt + age*SPEC::DT < p.vehicle.command_delay){
                 age++;
             }
             T command[4];
@@ -524,7 +638,31 @@ namespace rl_tools{
         for(int i = 0; i < 4; i++){
             a[i] = get(action, 0, i);
         }
+        if constexpr(SPEC::TASK::HOVER){
+            const T output[4] = {a[0], a[1], a[2], a[3]};
+            hover_action<typename SPEC::TASK>(device, output, a);
+        }
         simulate(device, p, next, a);
+        if constexpr(SPEC::TASK::HOVER){
+            using TASK = typename SPEC::TASK;
+            auto& body = next.vehicle.body;
+            next.airborne = next.airborne || body.position[2] > TASK::AIRBORNE;
+            if(!next.airborne){ // still in contact with the floor
+                next.crashed = false;
+                if(body.position[2] < TASK::GROUND_HEIGHT){
+                    body.position[2] = TASK::GROUND_HEIGHT;
+                    for(int i = 0; i < 3; i++){
+                        body.linear_velocity[i] = body.angular_velocity[i] = 0;
+                    }
+                    for(int i = 0; i < 4; i++){
+                        body.orientation[i] = state.vehicle.body.orientation[i];
+                    }
+                }
+            }
+            else{
+                stress::disturb(device, p.disturbance, next.disturbance, body, SPEC::DT, rng);
+            }
+        }
         if constexpr(SPEC::TASK::ESTIMATOR_IN_LOOP){
             Detection<T> detections[SPEC::COURSE::MARKS + MODEL::MAX_OUTLIERS];
             const int n_detections = sense(device, env, p, next, detections, rng);
@@ -536,6 +674,14 @@ namespace rl_tools{
             true_motion(next, next.estimate);
             next.estimated_target = next.target;
         }
+        if constexpr(SPEC::TASK::HOVER){
+            T goal[3];
+            for(int i = 0; i < 3; i++){
+                goal[i] = SPEC::COURSE::start(i);
+            }
+            advance_reference<SPEC>(device, goal, next.estimate.position, next.reference, next.reference_velocity, next.integral);
+            next.crashed = next.crashed || uncertainty(device, next.estimator) > SPEC::TASK::LOST_UNCERTAINTY;
+        }
         return SPEC::DT;
     }
     template <typename DEVICE, typename SPEC, typename ACTION_SPEC, typename RNG>
@@ -543,6 +689,24 @@ namespace rl_tools{
         using namespace racing;
         using T = typename SPEC::T;
         using TASK = typename SPEC::TASK;
+        if constexpr(TASK::HOVER){
+            const auto& body = next.vehicle.body;
+            T distance = 0, speed = 0, rate = 0, change = 0, R[9];
+            quaternion_to_matrix(body.orientation, R);
+            for(int i = 0; i < 3; i++){
+                const T e = body.position[i] - next.reference[i], v = body.linear_velocity[i] - next.reference_velocity[i];
+                distance += e*e;
+                speed += v*v;
+                rate += body.angular_velocity[i]*body.angular_velocity[i];
+            }
+            for(int i = 0; i < 4; i++){
+                const T difference = next.actions[0][i] - next.actions[1][i];
+                const T excess = math::max(device.math, math::abs(device.math, get(action, 0, i)) - 1, (T)0);
+                change += difference*difference + (T)0.1*excess*excess;
+            }
+            const T scale = TASK::POSITION_SCALE, position_cost = math::sqrt(device.math, distance + scale*scale) - scale, heading = R[3];
+            return SPEC::DT*(1 - TASK::POSITION*position_cost - TASK::VELOCITY*speed - TASK::HEADING*heading*heading - TASK::RATE*rate - TASK::UNCERTAINTY*uncertainty(device, next.estimator)) - TASK::CHANGE*change - (next.crashed ? TASK::CRASH : (T)0);
+        }
         T center[3], before[3], after[3];
         passage_point<typename SPEC::COURSE>(device, p.actual, state.target, (T)0, (T)0, (T)0, center);
         T rate = 0, change = 0;
@@ -569,9 +733,15 @@ namespace rl_tools{
     RL_TOOLS_FUNCTION_PLACEMENT void observe(DEVICE& device, const racing::Environment<SPEC>&, const racing::EnvironmentParameters<SPEC>& p, const racing::EnvironmentState<SPEC>& state, const racing::Observation<SPEC>&, Matrix<OBS_SPEC>& observation, RNG&){
         using T = typename SPEC::T;
         static_assert(OBS_SPEC::COLS == racing::Observation<SPEC>::DIM);
-        racing::write_observation<SPEC>(device, state.estimate, p.surveyed, state.estimated_target, racing::uncertainty(device, state.estimator), state.actions, [&](int i, T value){
+        const auto write = [&](int i, T value){
             set(observation, 0, i, value);
-        });
+        };
+        if constexpr(SPEC::TASK::HOVER){
+            racing::write_hover_observation<SPEC>(device, state.estimate, state.reference, state.reference_velocity, state.integral, racing::uncertainty(device, state.estimator), state.actions, write);
+        }
+        else{
+            racing::write_observation<SPEC>(device, state.estimate, p.surveyed, state.estimated_target, racing::uncertainty(device, state.estimator), state.actions, write);
+        }
     }
     template <typename DEVICE, typename SPEC, typename OBS_SPEC, typename RNG>
     RL_TOOLS_FUNCTION_PLACEMENT void observe(DEVICE& device, const racing::Environment<SPEC>&, const racing::EnvironmentParameters<SPEC>& p, const racing::EnvironmentState<SPEC>& state, const racing::ObservationPrivileged<SPEC>&, Matrix<OBS_SPEC>& observation, RNG&){
@@ -584,7 +754,20 @@ namespace rl_tools{
         };
         Motion<T> truth;
         true_motion(state, truth);
-        int n = write_observation<SPEC>(device, truth, p.actual, state.target, uncertainty(device, state.estimator), state.actions, write);
+        int n;
+        if constexpr(SPEC::TASK::HOVER){
+            n = write_hover_observation<SPEC>(device, truth, state.reference, state.reference_velocity, state.integral, uncertainty(device, state.estimator), state.actions, write);
+            for(int i = 0; i < 3; i++){
+                write(n++, 2*p.disturbance.bias[i]);
+                write(n++, state.disturbance.gust[i]);
+                write(n++, state.disturbance.twist[i]/10);
+            }
+            write(n++, p.vehicle.rate_p[0]/VEHICLE::rate_p(0) - 1);
+            write(n++, state.airborne);
+        }
+        else{
+            n = write_observation<SPEC>(device, truth, p.actual, state.target, uncertainty(device, state.estimator), state.actions, write);
+        }
         for(int i = 0; i < 3; i++){
             write(n++, (state.estimate.position[i] - truth.position[i])*10);
         }
@@ -614,6 +797,6 @@ namespace rl_tools{
         write(n++, state.estimated_target != state.target);
         write(n++, state.nearest*3 < 2 ? state.nearest*3 : (T)2);
         write(n++, state.blackout/(T)SPEC::DETECTOR::BLACKOUT_TICKS);
-        static_assert(ObservationPrivileged<SPEC>::DIM == Observation<SPEC>::DIM + 19);
+        static_assert(ObservationPrivileged<SPEC>::DIM == Observation<SPEC>::DIM + 19 + (SPEC::TASK::HOVER ? 11 : 0));
     }
 }

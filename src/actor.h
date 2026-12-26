@@ -11,6 +11,6 @@ namespace actor{
     using MODULE = models::sequential::Module<HEAD<ACTOR_HIDDEN_DIM>>;
     template <typename OBSERVATION, TI BATCH>
     using INPUT_SHAPE = rl_tools::tensor::Shape<TI, 1, BATCH, OBSERVATION::DIM>;
-    template <TI BATCH, bool DYNAMIC = true>
-    using FORWARD = models::sequential::Build<rl_tools::nn::capability::Forward<DYNAMIC>, MODULE, INPUT_SHAPE<ENVIRONMENT::Observation, BATCH>>;
+    template <TI BATCH, bool DYNAMIC = true, typename OBSERVATION = ENVIRONMENT::Observation>
+    using FORWARD = models::sequential::Build<rl_tools::nn::capability::Forward<DYNAMIC>, MODULE, INPUT_SHAPE<OBSERVATION, BATCH>>;
 }

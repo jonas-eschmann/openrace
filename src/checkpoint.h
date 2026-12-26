@@ -8,17 +8,17 @@
 #include "model_file.h"
 
 namespace rl_tools{
-    template <typename DEVICE, typename ACTOR>
+    template <typename OBSERVATION = config::ENVIRONMENT::Observation, typename DEVICE, typename ACTOR>
     void save_actor(DEVICE& device, ACTOR& policy, const std::string& path){
-        actor::FORWARD<1> stored;
+        actor::FORWARD<1, true, OBSERVATION> stored;
         malloc(device, stored);
         copy(device, device, policy, stored);
         save_model(device, stored, "actor", path);
         free(device, stored);
     }
-    template <typename DEVICE, typename ACTOR>
+    template <typename OBSERVATION = config::ENVIRONMENT::Observation, typename DEVICE, typename ACTOR>
     void load_actor(DEVICE& device, ACTOR& policy, const std::string& path){
-        actor::FORWARD<1> stored;
+        actor::FORWARD<1, true, OBSERVATION> stored;
         malloc(device, stored);
         load_model(device, stored, "actor", path);
         copy(device, device, stored, policy);

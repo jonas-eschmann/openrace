@@ -1,0 +1,97 @@
+#pragma once
+#include "ground.h"
+#include <string>
+
+// Take-off and hover of the ground-station code with the model errors of src/stress.h
+namespace stress{
+    using namespace config;
+    namespace errors = rl_tools::racing::stress;
+    constexpr int N = errors::FACTORS;
+    struct Scenario{
+        ENVIRONMENT environment;
+        ENVIRONMENT::Parameters parameters;
+    };
+    // level 0: the randomisation of the race training, 1: everything that is still plausible
+    template <typename DEVICE, typename RNG>
+    void sample(DEVICE& device, Scenario& s, const T level[N], RNG& rng){
+        using namespace rl_tools;
+        s = {};
+        s.environment.severity = 1 + level[errors::VISION];
+        sample_initial_parameters(device, s.environment, s.parameters, rng);
+        errors::widen<ENVIRONMENT_SPEC>(device, s.parameters, level, rng);
+    }
+    struct Result{
+        std::string end = "hovering";
+        T settled_error = 0, worst_error = 0, estimate_error = 0, speed = 0, seconds = 0;
+    };
+    // from the floor through take-off and `seconds` of hover, as with `fly` and laps = 0
+    template <typename DEVICE, typename RNG>
+    Result fly(DEVICE& device, pilot::Pilot& p, Scenario& s, T seconds, RNG& rng){
+        using namespace rl_tools;
+        Result result;
+        ENVIRONMENT::State state;
+        sample_initial_state(device, s.environment, s.parameters, state, rng);
+        auto& body = state.vehicle.body;
+        ground::Stand stand;
+        const auto uniform = [&](T width){
+            return random::uniform_real_distribution(device.random, -width, width, rng);
+        };
+        ground::place(device, stand, state, COURSE::start(0) + uniform((T)0.05), COURSE::start(1) + uniform((T)0.05), uniform((T)0.12));
+        init(device, p, s.parameters.surveyed, 0);
+        T command[4] = {0, 0, 0, 0};
+        int airborne = 0, counted = 0;
+        bool high = false;
+        const int limit = seconds/ENVIRONMENT_SPEC::DT;
+        for(int tick = 0; tick < limit + 1000; tick++){
+            ground::step(device, s.parameters, stand, state, command);
+            if(stand.airborne){
+                errors::disturb(device, s.parameters.disturbance, state.disturbance, body, ENVIRONMENT_SPEC::DT, rng);
+            }
+            const auto phase = p.phase;
+            racing::Detection<T> detections[COURSE::MARKS + DETECTOR::MAX_OUTLIERS];
+            const int n = sense(device, s.environment, s.parameters, state, detections, rng);
+            const bool armed = step(device, p, detections, n, true, command, rng);
+            airborne += stand.airborne;
+            T error = 0, miss = 0;
+            for(int i = 0; i < 3; i++){
+                error += (body.position[i] - COURSE::start(i))*(body.position[i] - COURSE::start(i));
+                miss += (body.position[i] - p.tracker.estimate.position[i])*(body.position[i] - p.tracker.estimate.position[i]);
+            }
+            if(airborne > 300){
+                result.settled_error += error;
+                result.estimate_error += miss;
+                result.speed += racing::norm(device, body.linear_velocity)*racing::norm(device, body.linear_velocity);
+                result.worst_error = std::max(result.worst_error, std::sqrt(error));
+                counted++;
+            }
+            result.seconds = airborne*ENVIRONMENT_SPEC::DT;
+            high = high || body.position[2] > (T)0.15;
+            // the real obstacles, not the smaller volume the policies are trained to stay in: gates, door, desk, fridge, bed
+            if(state.nearest < VEHICLE::RADIUS || body.position[0] < (T)-1.40 || body.position[0] > (T)1.70 || body.position[1] < (T)-0.95 || body.position[1] > (T)0.85){
+                result.end = "crash";
+                break;
+            }
+            if(high && body.position[2] < (T)0.05){
+                result.end = "floor";
+                break;
+            }
+            if(airborne > 0 && !armed){
+                result.end = "cut";
+                break;
+            }
+            if(airborne >= limit){
+                break;
+            }
+        }
+        if(airborne == 0){
+            result.end = "never took off";
+        }
+        else if(airborne < limit && result.end == "hovering"){
+            result.end = "timeout";
+        }
+        result.settled_error = std::sqrt(result.settled_error/std::max(1, counted));
+        result.estimate_error = std::sqrt(result.estimate_error/std::max(1, counted));
+        result.speed = std::sqrt(result.speed/std::max(1, counted));
+        return result;
+    }
+}
