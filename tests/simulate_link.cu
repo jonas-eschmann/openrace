@@ -72,6 +72,7 @@ int main(int argc, char** argv){
         racing::stress::widen<ENVIRONMENT_SPEC>(device, parameters, level, rng);
     }
     sample_initial_state(device, environment, parameters, s, rng);
+    std::fprintf(stderr, "simulated aircraft: thrust x%.2f, motor lag %.0f/%.0f ms, rate gains P %.1f D %.2f, commands %.0f ms and pictures %.0f ms late, drag %.2f\n", (parameters.vehicle.dynamics.rotor_thrust_coefficients[0][1] + parameters.vehicle.dynamics.rotor_thrust_coefficients[0][2])/VEHICLE::MOTOR_THRUST*VEHICLE::MASS/parameters.vehicle.dynamics.mass, 1e3*parameters.vehicle.dynamics.rotor_time_constants_rising[0], 1e3*parameters.vehicle.dynamics.rotor_time_constants_falling[0], parameters.vehicle.rate_p[0], parameters.vehicle.rate_d[0], 1e3*parameters.vehicle.command_delay, 1e3*airframe::VIDEO_DELAY, parameters.vehicle.drag[0]/parameters.vehicle.dynamics.mass);
     ground::Stand stand;
     ground::place(device, stand, s, COURSE::start(0) + (T)0.03, (T)-0.02, (T)0.05);
     detector::Noise lighting(seed, 12345);
@@ -121,6 +122,11 @@ int main(int argc, char** argv){
             bytes.insert(bytes.end(), buffer, buffer + got);
         }
         silent++;
+        if(tick % 20 == 0 && tick > 400){ // the link of the real module comes up after about 4 s
+            uint8_t report[14];
+            radio::encode_link(100, report);
+            (void)!::write(radio_port, report, sizeof(report));
+        }
         while(bytes.size() >= radio::FRAME_SIZE){
             int channels[radio::CHANNELS];
             if(bytes[0] == 0xEE && radio::decode(bytes.data(), channels)){

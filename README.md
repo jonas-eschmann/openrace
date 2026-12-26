@@ -23,6 +23,7 @@ The video link carries no IMU data, so the filter predicts with the commands tha
 | Take-off, race, landing, abort rules | `src/pilot.h` |
 | Everything to be measured on the real link | `src/airframe.h` |
 | Flight program | `src/fly.cu` |
+| Reading an EdgeTX radio for manual flights | `src/sticks.h` |
 | Video receiver and its bring-up tool | `src/video.*`, `src/receive_video.cpp` |
 | Video or live view of what the estimator saw and believed | `visualize_flight.py` |
 
@@ -50,6 +51,7 @@ $B/build/evaluate_rendered $F/policy.tar $F/detector.tar $B/rendered 1  # 64 air
 $B/build/evaluate_photos $F/detector.tar $B/photos                      # the photos of the real course
 python3 tests/loopback.py $B/build $F/policy.tar $F/detector.tar $B/loopback/demo 171 1   # the real `fly` in real time against simulated video and radio
 python3 tests/loopback.py $B/build $F/policy.tar $F/detector.tar $B/loopback/hover 171 1 0 0.75   # one minute of hover with wide model errors
+python3 tests/loopback.py $B/build $F/policy.tar $F/detector.tar $B/loopback/manual 171 1 manual      # a hop with a simulated radio, unplug instead of manual: disconnected in the air
 ```
 
 `fly` logs every filter update (`updates.csv`) and which mark each detection was used as (`marks.csv`). `visualize_flight.py` turns a log into a video with the marks, their tracks, the gates drawn at the estimated pose and a map. Real flights have no `--truth`; the error plots then show the filter's own uncertainty.
@@ -119,8 +121,13 @@ Do these in order, each before the first powered flight that depends on it. The 
    `-` means that nothing is transmitted. Copy the tilt to `src/camera.h`. Retrain both networks if the tilt is more than 2 degrees from 25.
 5. **Video delay.** Film an LED that is switched together with a timestamped USB event and set `VIDEO_DELAY`.
 6. **Aircraft.** Fly by hand with Blackbox on, and replace mass, thrust curve, motor lag, drag and above all the rate-loop response (`rate_p`, `rate_d`) in `src/vehicle.h`; none of them is published. Then retrain the policy.
-7. **Hover.** Run `fly` with `laps` = 0: it takes off from the floor at (-0.95, 0), facing the box, and hovers until the button is released, then drops. Compare `flight.csv` with a tape measure.
-8. **Race.** One lap, then more. It flies only while the right shoulder button of a game controller is held, and releasing it cuts the motors at once, also in the air. `fly` does not start without a controller. **Ctrl+C also cuts the motors.** They are also cut when the position is uncertain by more than 0.3 m, no gate has been recognised for 0.6 s, the aircraft leaves the flyable volume or the video ends.
+7. **By hand.** An EdgeTX radio in USB joystick mode flies the aircraft through `fly`, which records video, commands and the estimate; the policies do nothing. Every flight gets a folder of its own: if the given one holds a flight, a number is added. Turn off the internal and external RF of the radio model: two transmitters must not compete for the receiver. Channels 1 to 4 are roll, pitch, throttle and yaw, the arm switch is channel 5 (`--arm-axis` picks another axis, counted from 0):
+   ```bash
+   $B/build/fly $F/policy.tar $F/detector.tar survey/layout.txt /dev/ttyUSB0 0 $B/manual/1 --video 5800 --manual auto
+   ```
+   Start on the marked spot and wait for the position and the radio link (about 6 s); moving the switch then starts the motors, moving it back stops them and ends `fly`. It only starts at zero throttle, at once or not at all. Unplugging the radio, leaving its joystick mode and Ctrl+C also stop the motors; losing the video or the position does not. `--test-inputs 5` adds small quick inputs while the switch on axis 5 (channel 6) is up, to measure the response of the aircraft. `--start 0.95,0,180` starts on the opposite side of the box, facing it. `NO RADIO LINK` that stays: the module has gone into its WiFi mode, plug it in again and start `fly` right away. Acro only, with the default rates of Betaflight (70 deg/s around the centre, 670 at most) and 60 % throttle at full stick, both in `src/sticks.h`; the rates set on the aircraft stay as they are. Stay between 25 and 50 cm: higher up few marks are in view, and touching the floor confuses the filter.
+8. **Hover.** Run `fly` with `laps` = 0: it takes off from the floor at (-0.95, 0), facing the box, and hovers until the button is released, then drops. Compare `flight.csv` with a tape measure.
+9. **Race.** One lap, then more. It flies only while the right shoulder button of a game controller is held, and releasing it cuts the motors at once, also in the air. `fly` does not start without a controller. **Ctrl+C also cuts the motors.** They are also cut when the position is uncertain by more than 0.3 m, no gate has been recognised for 0.6 s, the aircraft leaves the flyable volume or the video ends.
 
 After the first flights, replace the detector error model in `src/environment.h` (misses, outliers, dropouts per second and their length) by what `marks.csv` and `flight.csv` show.
 

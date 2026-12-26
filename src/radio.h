@@ -88,4 +88,60 @@ namespace radio{
         }
         return true;
     }
+    // What the transmitter module reports about the link. It takes about 4 s to come up, and Betaflight refuses to arm if the switch is already on by then.
+    struct Link{
+        static constexpr int MIN_QUALITY = 50; // percent of the packets that reach the aircraft
+        static constexpr double TIMEOUT = 1, STABLE = 1.5; // s
+        uint8_t bytes[256];
+        int n = 0, quality = 0;
+        double heard = -1e9, up_since = 0;
+        bool up = false;
+        void receive(const uint8_t* data, int size, double now){
+            for(int i = 0; i < size; i++){
+                bytes[n++] = data[i];
+                while(n >= 2){
+                    const int length = bytes[1] + 2;
+                    if(length < 4 || length > 64){
+                        drop(1);
+                    }
+                    else if(n < length){
+                        break;
+                    }
+                    else if(crc8(bytes + 2, length - 3) != bytes[length - 1]){
+                        drop(1);
+                    }
+                    else{
+                        if(bytes[2] == 0x14 && length == 14){ // link statistics
+                            quality = bytes[5];
+                            heard = now;
+                        }
+                        drop(length);
+                    }
+                }
+            }
+            const bool good = now - heard < TIMEOUT && quality >= MIN_QUALITY;
+            up_since = good && !up ? now : up_since;
+            up = good;
+        }
+        bool ready(double now) const{
+            return up && now - up_since >= STABLE;
+        }
+    private:
+        void drop(int count){
+            n -= count;
+            for(int i = 0; i < n; i++){
+                bytes[i] = bytes[i + count];
+            }
+        }
+    };
+    inline void encode_link(int quality, uint8_t frame[14]){ // for the simulated module
+        for(int i = 0; i < 14; i++){
+            frame[i] = 0;
+        }
+        frame[0] = 0xEA;
+        frame[1] = 12;
+        frame[2] = 0x14;
+        frame[5] = quality;
+        frame[13] = crc8(frame + 2, 11);
+    }
 }

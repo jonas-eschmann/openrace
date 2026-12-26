@@ -8,6 +8,7 @@
 #include "recorder.h"
 #include "serial.h"
 #include "deadman.h"
+#include "sticks.h"
 #include "video.h"
 #include <chrono>
 #include <csignal>
@@ -88,7 +89,10 @@ int main(int argc, char** argv){
     using namespace rl_tools;
     analog::Options video_options;
     bool live = false;
-    std::string controller = "auto";
+    std::string controller = "auto", manual;
+    int arm_axis = airframe::ARM;
+    int test_axis = -1;
+    std::vector<T> from;
     for(; argc > 2; argc -= 2){
         const std::string option = argv[argc - 2];
         if(option == "--video"){
@@ -98,15 +102,34 @@ int main(int argc, char** argv){
         else if(option == "--deadman"){
             controller = argv[argc - 1];
         }
+        else if(option == "--manual"){
+            manual = argv[argc - 1];
+        }
+        else if(option == "--start"){
+            std::istringstream values(argv[argc - 1]);
+            for(std::string value; std::getline(values, value, ','); ){
+                from.push_back(std::stof(value));
+            }
+        }
+        else if(option == "--test-inputs"){
+            test_axis = std::stoi(argv[argc - 1]);
+        }
+        else if(option == "--arm-axis"){
+            arm_axis = std::stoi(argv[argc - 1]);
+        }
         else{
             break;
         }
     }
-    if(argc != 7){
-        std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [--video MHz] [--deadman auto|/dev/input/eventN]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  policy.tar: hover.tar, which takes off and hovers, has to lie next to it\n  --deadman: game controller whose right shoulder button must be held to fly, by default the only one connected\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until the button is released\n";
+    if(argc != 7 || (!from.empty() && (from.size() != 3 || manual.empty()))){ // the policies only know the usual side
+        std::cerr << "Usage: " << argv[0] << " policy.tar detector.tar layout.txt radio laps log-directory [--video MHz] [--deadman auto|/dev/input/eventN] [--manual auto|/dev/input/eventN [--arm-axis N] [--start X,Y,HEADING] [--test-inputs AXIS]]\n  --video: receive with the WiFi adapter instead of reading frames from stdin\n  policy.tar: hover.tar, which takes off and hovers, has to lie next to it\n  --deadman: game controller whose right shoulder button must be held to fly, by default the only one connected\n  --manual: an EdgeTX radio in USB joystick mode flies, the policies and the game controller are not used; the motors run while the switch on axis N (default 4, channel 5) is up\n  --test-inputs: while the switch on this axis is up, small quick inputs are added in flight to measure the response\n  --start: where the aircraft stands in metres and degrees, for example 0.95,0,180 on the other side of the box; only with --manual\n  radio: serial port of the transmitter module, or - to only look\n  laps: 0 hovers until the button is released\n";
         return 2;
     }
-    const std::string radio_path = argv[4], log_path = argv[6];
+    const std::string radio_path = argv[4];
+    std::string log_path = argv[6];
+    for(int i = 2; std::filesystem::exists(log_path + "/flight.csv"); i++){ // never overwrites a flight
+        log_path = std::string(argv[6]) + "-" + std::to_string(i);
+    }
     const int laps = std::stoi(argv[5]);
     std::filesystem::create_directories(log_path);
     DEVICE device;
@@ -124,7 +147,7 @@ int main(int argc, char** argv){
     p->learned_hover = true;
     racing::Layout<T, COURSE::GATES> layout;
     racing::load_layout(device, layout, argv[3]);
-    init(device, *p, layout, laps);
+    init(device, *p, layout, laps, from.empty() ? nullptr : from.data());
     const lens::Rectifier rectify;
     std::vector<unsigned char> frame(Receiver::SIZE), image(CAMERA::WIDTH*CAMERA::HEIGHT*3);
     detector::Detections pending, none;
@@ -132,7 +155,12 @@ int main(int argc, char** argv){
 
     const bool transmit = radio_path != "-";
     std::unique_ptr<Deadman> deadman;
-    if(transmit){
+    std::unique_ptr<Sticks> sticks;
+    if(!manual.empty()){
+        sticks = std::make_unique<Sticks>(manual, arm_axis);
+        p->manual = true;
+    }
+    else if(transmit){
         deadman = std::make_unique<Deadman>(controller);
     }
     const int port = transmit ? open_raw(radio_path, airframe::CRSF_BAUD) : -1;
@@ -162,10 +190,13 @@ int main(int argc, char** argv){
     auto next = start;
     long seen = 0, late_ticks = 0, ticks = 0, recorded = 0, frame_recorded = -1; // index in onboard.rgb of the frame `pending` came from, -1 if it was dropped
     double worst_detection = 0;
-    bool fresh = false, go = false, kill = false, released = false;
+    bool fresh = false, go = false, kill = false, released = false, on = false;
     Clock::time_point exposure = start;
     T command[4] = {0, 0, 0, 0};
-    std::cout << (deadman ? "Holding the right shoulder button takes off once the position is known, releasing it cuts the motors" : "Only looking") << ", Ctrl+C ends" << std::endl;
+    radio::Link link;
+    TestInputs test_inputs;
+    bool testing = false;
+    std::cout << (sticks && transmit ? "The switch of the radio starts the motors once the position is known, the radio link is up and the throttle is low, and stops them" : deadman ? "Holding the right shoulder button takes off once the position is known and the radio link is up, releasing it cuts the motors" : "Only looking") << ", Ctrl+C ends\nRecording to " << log_path << std::endl;
     while(true){
         next += TICK;
         std::this_thread::sleep_until(next);
@@ -195,12 +226,24 @@ int main(int argc, char** argv){
             go = held && released;
             kill = !held && p->phase != pilot::Phase::GROUND;
         }
+        if(sticks){
+            const bool connected = sticks->read(p->sticks, on), standing = p->phase == pilot::Phase::GROUND;
+            released = on ? released && !(standing && (go || p->sticks[0] > 0)) : connected; // off before, throttle low, and it starts at once or not at all: motors that start later are a surprise
+            go = on && released;
+            kill = !on && p->phase != pilot::Phase::GROUND;
+            float test_switch;
+            testing = on && test_axis >= 0 && p->phase == pilot::Phase::MANUAL && p->sticks[0] > (T)0.15 && sticks->axis(test_axis, test_switch) && test_switch > 0.5f;
+            if(testing){
+                test_inputs.add(p->sticks);
+            }
+            ended = ended && p->phase == pilot::Phase::GROUND; // the person can fly without the video link
+        }
         // The estimator is told that every frame is exactly LATENCY old, so a frame waits for the tick closest to that age
         const auto now = Clock::now();
         const double age = seconds(now - exposure);
         const bool use = fresh && age >= LATENCY - 0.005;
         fresh = fresh && !use;
-        const bool armed = step(device, *p, pending.marks, use ? pending.n : -1, go && transmit, command, rng) && !kill && !interrupted && !ended;
+        const bool armed = step(device, *p, pending.marks, use ? pending.n : -1, go && link.ready(seconds(now.time_since_epoch())), command, rng) && !kill && !interrupted && !ended;
         if(transmit){
             int channels[radio::CHANNELS];
             uint8_t packet[radio::FRAME_SIZE], telemetry[256];
@@ -212,8 +255,11 @@ int main(int argc, char** argv){
             if(::write(port, packet, sizeof(packet)) != sizeof(packet)){
                 std::cerr << "radio did not accept a packet\n";
             }
-            while(::read(port, telemetry, sizeof(telemetry)) > 0){
+            ssize_t received;
+            while((received = ::read(port, telemetry, sizeof(telemetry))) > 0){
+                link.receive(telemetry, received, seconds(now.time_since_epoch()));
             }
+            link.receive(telemetry, 0, seconds(now.time_since_epoch()));
         }
         const double t = seconds(now.time_since_epoch()); // the monotonic clock, shared with simulate_link
         const bool late = begin_of_tick > next + TICK/2;
@@ -251,6 +297,12 @@ int main(int argc, char** argv){
         }
         if(ticks % 50 == 0){
             std::printf("\r%6.1f s %-6s position %5.2f %5.2f %5.2f uncertainty %.3f m, %2d marks, %ld frames, lap %d, %d position searches  ", seconds(now - start), pilot::NAMES[(int)p->phase], m.position[0], m.position[1], m.position[2], uncertainty, pending.n, seen, p->passed/COURSE::PASSAGES, p->relocations);
+            if(transmit){
+                std::printf(link.ready(seconds(now.time_since_epoch())) ? "| radio link %d %%  " : link.up ? "| radio link %d %%, wait  " : "| NO RADIO LINK  ", link.quality);
+            }
+            if(sticks){
+                std::printf("| throttle %3.0f %%, rates %5.1f %5.1f %5.1f rad/s, switch %s  ", 100*p->sticks[0], p->sticks[1], p->sticks[2], p->sticks[3], !on ? "off" : p->phase == pilot::Phase::GROUND ? "on, but not started: switch off, throttle low, wait for the position and the radio link" : testing ? "on, TEST INPUTS" : "on");
+            }
             std::fflush(stdout);
         }
         if(kill || interrupted || ended || p->phase == pilot::Phase::OFF){

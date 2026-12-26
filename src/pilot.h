@@ -2,17 +2,20 @@
 #include "actor.h"
 #include "environment.h"
 #include "relocate.h"
+#include <algorithm>
 
 // Everything between detections and commands on the ground station, 100 Hz. One learned policy takes off and hovers, another one races; a model-based position controller returns and lands.
 namespace pilot{
     using namespace config;
     namespace racing = rl_tools::racing;
-    enum class Phase{ GROUND, SPOOL, HOVER, RACE, RETURN, LAND, OFF };
-    constexpr const char* NAMES[] = {"ground", "spool", "hover", "race", "return", "land", "off"};
+    enum class Phase{ GROUND, SPOOL, HOVER, RACE, RETURN, LAND, OFF, MANUAL }; // MANUAL: a person flies, the filter only follows
+    constexpr const char* NAMES[] = {"ground", "spool", "hover", "race", "return", "land", "off", "manual"};
     constexpr T GROUND_HEIGHT = 0.03, CLIMB = 0.4, DESCENT = 0.3, ARM_SECONDS = 0.4, SPOOL_SECONDS = 0.4;
     constexpr T LOST_UNCERTAINTY = 0.3, ARENA_MARGIN = 0.25; // beyond these the motors are cut
     constexpr int MAX_TICKS_WITHOUT_MARKS = 60;
     constexpr int SETTLED_TICKS = 60;
+    constexpr T LIFTING = 0.75, RESTING = 0.25; // share of the weight that the thrust carries when a manual flight begins and ends
+    constexpr int RESTING_TICKS = 30;
 
     struct Pilot{
         ENVIRONMENT::State tracker; // only the ground-station part of the state is used
@@ -29,6 +32,8 @@ namespace pilot{
         actor::FORWARD<1>::Buffer<> buffer;
         using HOVER_ACTOR = actor::FORWARD<1, true, HOVER_ENVIRONMENT::Observation>;
         bool learned_hover = false; // use hover_policy instead of the position controller to take off and hover
+        bool manual = false;
+        T sticks[4] = {0, 0, 0, 0}; // commands of the person
         T reference_velocity[3];
         HOVER_ACTOR hover_policy;
         HOVER_ACTOR::Buffer<> hover_buffer;
@@ -58,9 +63,9 @@ namespace rl_tools{
         free(device, p.observation);
         free(device, p.action);
     }
-    // the aircraft stands on the floor below the hover point and looks at the box
+    // the aircraft stands on the floor and looks at the box, by default below the hover point; start: x, y [m], heading [degrees]
     template <typename DEVICE>
-    void init(DEVICE& device, pilot::Pilot& p, const racing::Layout<config::T, config::COURSE::GATES>& layout, int laps){
+    void init(DEVICE& device, pilot::Pilot& p, const racing::Layout<config::T, config::COURSE::GATES>& layout, int laps, const config::T* start = nullptr){
         using namespace config;
         p.layout = layout;
         nominal_mount<ENVIRONMENT_SPEC>(device, p.mount);
@@ -71,9 +76,9 @@ namespace rl_tools{
         auto& e = p.tracker.estimator;
         racing::reset_covariance(e, (T)3);
         for(int i = 0; i < 3; i++){
-            p.reference[i] = e.mean.position[i] = i == 2 ? pilot::GROUND_HEIGHT : COURSE::start(i);
+            p.reference[i] = e.mean.position[i] = i == 2 ? pilot::GROUND_HEIGHT : start ? start[i] : COURSE::start(i);
         }
-        racing::euler_to_quaternion(device, racing::radians(device, COURSE::start(3)), (T)0, (T)0, e.mean.orientation);
+        racing::euler_to_quaternion(device, racing::radians(device, start ? start[2] : COURSE::start(3)), (T)0, (T)0, e.mean.orientation);
         e.mean.thrust_scale = 1;
         for(auto& past: p.tracker.actions){
             past[0] = (0 - (T)0.3)/(T)0.7;
@@ -159,7 +164,7 @@ namespace rl_tools{
             if(n_detections >= 0){
                 p.misfits = s.marks_used*2 < n_detections ? p.misfits + 1 : 0;
             }
-            if(p.phase == Phase::HOVER && n_detections >= 0 && p.misfits >= 2 && racing::relocate<CAMERA, COURSE>(device, e, p.layout, p.mount, detections, n_detections, s.marks_used, p.trusted, p.untrusted*ENVIRONMENT_SPEC::DT)){
+            if((p.phase == Phase::HOVER || p.phase == Phase::MANUAL) && n_detections >= 0 && p.misfits >= 2 && racing::relocate<CAMERA, COURSE>(device, e, p.layout, p.mount, detections, n_detections, s.marks_used, p.trusted, p.untrusted*ENVIRONMENT_SPEC::DT)){
                 racing::replay<ENVIRONMENT_SPEC>(device, e, s.actions, s.estimate);
                 s.marks_used = n_detections/2;
                 p.misfits = 0;
@@ -178,7 +183,7 @@ namespace rl_tools{
         p.ticks++;
         const T box_yaw = math::atan2(device.math, -m.position[1], -m.position[0]); // looking at the box keeps the marks in view
         command[0] = command[1] = command[2] = command[3] = 0;
-        if(p.phase != Phase::GROUND && p.phase != Phase::SPOOL && p.phase != Phase::OFF){
+        if(p.phase != Phase::GROUND && p.phase != Phase::SPOOL && p.phase != Phase::OFF && p.phase != Phase::MANUAL){
             bool lost = uncertainty > pilot::LOST_UNCERTAINTY || p.without_marks > pilot::MAX_TICKS_WITHOUT_MARKS;
             for(int i = 0; i < 2; i++){
                 lost = lost || m.position[i] < COURSE::arena_min(i) - pilot::ARENA_MARGIN || m.position[i] > COURSE::arena_max(i) + pilot::ARENA_MARGIN;
@@ -199,6 +204,14 @@ namespace rl_tools{
                 }
                 break;
             case Phase::SPOOL:
+                if(p.manual){ // stands on the floor with running motors
+                    std::copy(p.sticks, p.sticks + 4, command);
+                    if(racing::nominal_acceleration<VEHICLE>(device, command[0]) > pilot::LIFTING*VEHICLE::GRAVITY){
+                        racing::reset_covariance(e, (T)1);
+                        enter(Phase::MANUAL);
+                    }
+                    break;
+                }
                 command[0] = throttle_for(device, VEHICLE::GRAVITY*(T)0.75)*math::max(device.math, p.ticks*ENVIRONMENT_SPEC::DT - pilot::ARM_SECONDS, (T)0)/pilot::SPOOL_SECONDS; // Betaflight only arms at zero throttle
                 if(p.ticks*ENVIRONMENT_SPEC::DT >= pilot::ARM_SECONDS + pilot::SPOOL_SECONDS){
                     racing::reset_covariance(e, (T)1);
@@ -265,6 +278,14 @@ namespace rl_tools{
                 if(p.reference[2] < pilot::GROUND_HEIGHT - (T)0.03 || m.position[2] < pilot::GROUND_HEIGHT + (T)0.02){
                     command[0] = command[1] = command[2] = command[3] = 0;
                     enter(Phase::OFF);
+                }
+                break;
+            case Phase::MANUAL:
+                std::copy(p.sticks, p.sticks + 4, command);
+                p.settled = racing::nominal_acceleration<VEHICLE>(device, command[0]) < pilot::RESTING*VEHICLE::GRAVITY && m.position[2] < pilot::GROUND_HEIGHT + (T)0.08 ? p.settled + 1 : 0;
+                if(p.settled > pilot::RESTING_TICKS){ // landed: without this the filter would let it fall through the floor
+                    racing::reset_covariance(e, (T)1);
+                    enter(Phase::SPOOL);
                 }
                 break;
             case Phase::OFF:
