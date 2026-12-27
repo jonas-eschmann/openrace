@@ -3,14 +3,22 @@
 #include <rl_tools/nn/layers/conv2d/layer.h>
 #include <rl_tools/nn/layers/resnet_block/layer.h>
 #include <rl_tools/nn_models/sequential/model.h>
+#ifndef __APPLE__
 #include <cuda_bf16.h>
+#endif
 
 // Fully convolutional mark detector: per 8x8 cell and class a presence logit, a sub-cell offset and its log standard deviation
 namespace rl_tools::racing::detector{
     using TI = config::TI;
+#ifdef __APPLE__
+    using T = __bf16;
+    using Gradient = float;
+#else
     using T = __nv_bfloat16;
+    using Gradient = T;
+#endif
     namespace types = numeric_types;
-    using TYPE_POLICY = types::Policy<float, types::UseCase<types::categories::Parameter, T>, types::UseCase<types::categories::Activation, T>, types::UseCase<types::categories::Gradient, T>, types::UseCase<types::categories::MasterParameter, float>>;
+    using TYPE_POLICY = types::Policy<float, types::UseCase<types::categories::Parameter, T>, types::UseCase<types::categories::Activation, T>, types::UseCase<types::categories::Gradient, Gradient>, types::UseCase<types::categories::MasterParameter, float>>;
     using CAMERA = config::CAMERA;
     constexpr int CLASSES = 2, FIELDS = 4; // logit, dx, dy, log std
     constexpr int CELL = 8, COLUMNS = CAMERA::WIDTH/CELL, ROWS = CAMERA::HEIGHT/CELL;

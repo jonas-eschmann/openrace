@@ -119,8 +119,7 @@ namespace rl_tools::racing::detector{
     }
     // training poses: anywhere in the flight volume, mostly looking at the box, moving as fast as the race does
     template <typename DEVICE>
-    __global__ void sample_views_kernel(DEVICE device, Sample* samples, hyperlux::Camera<float>* open, hyperlux::Camera<float>* close, const Layout<float, config::COURSE::GATES>* layouts, Pose<float> site, int layout_i, int n, int offset, unsigned seed, float strength){
-        const int i = blockIdx.x*blockDim.x + threadIdx.x;
+    RL_TOOLS_FUNCTION_PLACEMENT void sample_views_at(DEVICE& device, Sample* samples, hyperlux::Camera<float>* open, hyperlux::Camera<float>* close, const Layout<float, config::COURSE::GATES>* layouts, Pose<float> site, int layout_i, int n, int offset, unsigned seed, float strength, int i){
         if(i >= n){
             return;
         }
@@ -171,8 +170,7 @@ namespace rl_tools::racing::detector{
     }
     // RGBA8 frame -> network input. NTSC transmits luma with ~4.2 MHz and chroma with ~1 MHz bandwidth, so the blur is horizontal only.
     template <typename DEVICE, typename OUTPUT>
-    __global__ void degrade_kernel(DEVICE, const unsigned* frames, const Sample* samples, OUTPUT* out, int n){
-        const int x = blockIdx.x*blockDim.x + threadIdx.x, y = blockIdx.y*blockDim.y + threadIdx.y, i = blockIdx.z;
+    RL_TOOLS_FUNCTION_PLACEMENT void degrade_at(DEVICE& device, const unsigned* frames, const Sample* samples, OUTPUT* out, int n, int x, int y, int i){
         if(x >= CAMERA::WIDTH || y >= CAMERA::HEIGHT || i >= n){
             return;
         }
@@ -241,8 +239,7 @@ namespace rl_tools::racing::detector{
         return c;
     }
     template <typename DEVICE>
-    __global__ void real_frames_kernel(DEVICE, const RealFrame* real, int n_real, unsigned* frames, Sample* samples, int first, int n, unsigned seed, float strength){
-        const int x = blockIdx.x*blockDim.x + threadIdx.x, y = blockIdx.y*blockDim.y + threadIdx.y, k = blockIdx.z;
+    RL_TOOLS_FUNCTION_PLACEMENT void real_frames_at(DEVICE& device, const RealFrame* real, int n_real, unsigned* frames, Sample* samples, int first, int n, unsigned seed, float strength, int x, int y, int k){
         if(x >= CAMERA::WIDTH || y >= CAMERA::HEIGHT || k >= n){
             return;
         }
@@ -284,8 +281,7 @@ namespace rl_tools::racing::detector{
     };
     // gradient of balanced cross entropy on presence and Gaussian negative log-likelihood on the offsets
     template <typename DEVICE, typename OUTPUT>
-    __global__ void loss_kernel(DEVICE device, const OUTPUT* output, const Sample* samples, OUTPUT* d_output, Metrics* metrics, int n){
-        const int cell_i = threadIdx.x + blockDim.x*blockIdx.x, i = blockIdx.y;
+    RL_TOOLS_FUNCTION_PLACEMENT void loss_at(DEVICE& device, const OUTPUT* output, const Sample* samples, OUTPUT* d_output, Metrics* metrics, int n, int cell_i, int i){
         if(cell_i >= ROWS*COLUMNS || i >= n){
             return;
         }
@@ -347,4 +343,26 @@ namespace rl_tools::racing::detector{
         }
         metrics[(size_t)i*ROWS*COLUMNS + cell_i] = m;
     }
+#ifdef __CUDACC__
+    template <typename DEVICE>
+    __global__ void sample_views_kernel(DEVICE device, Sample* samples, hyperlux::Camera<float>* open, hyperlux::Camera<float>* close, const Layout<float, config::COURSE::GATES>* layouts, Pose<float> site, int layout_i, int n, int offset, unsigned seed, float strength){
+        const int i = blockIdx.x*blockDim.x + threadIdx.x;
+        sample_views_at(device, samples, open, close, layouts, site, layout_i, n, offset, seed, strength, i);
+    }
+    template <typename DEVICE, typename OUTPUT>
+    __global__ void degrade_kernel(DEVICE device, const unsigned* frames, const Sample* samples, OUTPUT* out, int n){
+        const int x = blockIdx.x*blockDim.x + threadIdx.x, y = blockIdx.y*blockDim.y + threadIdx.y, i = blockIdx.z;
+        degrade_at(device, frames, samples, out, n, x, y, i);
+    }
+    template <typename DEVICE>
+    __global__ void real_frames_kernel(DEVICE device, const RealFrame* real, int n_real, unsigned* frames, Sample* samples, int first, int n, unsigned seed, float strength){
+        const int x = blockIdx.x*blockDim.x + threadIdx.x, y = blockIdx.y*blockDim.y + threadIdx.y, k = blockIdx.z;
+        real_frames_at(device, real, n_real, frames, samples, first, n, seed, strength, x, y, k);
+    }
+    template <typename DEVICE, typename OUTPUT>
+    __global__ void loss_kernel(DEVICE device, const OUTPUT* output, const Sample* samples, OUTPUT* d_output, Metrics* metrics, int n){
+        const int cell_i = threadIdx.x + blockDim.x*blockIdx.x, i = blockIdx.y;
+        loss_at(device, output, samples, d_output, metrics, n, cell_i, i);
+    }
+#endif
 }

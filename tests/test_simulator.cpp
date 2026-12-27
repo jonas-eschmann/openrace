@@ -17,7 +17,7 @@ void check(bool ok, const char* name, double value){
 int main(){
     using namespace rl_tools;
     DEVICE device;
-    DEVICE::SPEC::RANDOM::ENGINE<> rng;
+    devices::generic::random::PortableState rng; // same trial stream on libc++ and libstdc++
     init(device);
     init(device, rng, 3);
     ENVIRONMENT environment;

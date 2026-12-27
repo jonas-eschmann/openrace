@@ -37,7 +37,15 @@ namespace rl_tools::racing::scene{
         for(TI room_i = 0; room_i < ROOMS; room_i++){
             std::mt19937 rng(seed*7919 + room_i);
             hyperlux::Bundle<float> bundle;
+#ifdef OPENRACE_SMOKE
+            const char* scene_path = std::getenv("OPENRACE_SCENE");
+            if(!scene_path){
+                throw std::runtime_error("Set OPENRACE_SCENE to a local ProcTHOR GLB for smoke tests");
+            }
+            const std::string reference = scene_path;
+#else
             const std::string reference = corpus.references[first_scene + room_i];
+#endif
             if(!load<typename SPEC::SHADING, true>(device, bundle, reference)){
                 throw std::runtime_error("cannot load " + reference);
             }

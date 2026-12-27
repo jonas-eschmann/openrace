@@ -1,21 +1,35 @@
+#ifndef __APPLE__
 #define RL_TOOLS_OPERATIONS_CPU_MUX_INCLUDE_CUDA
+#endif
 #include <rl_tools/operations/cpu_mux.h>
 #include <metra/metra.h>
 #include <rl_tools/random/operations_generic_array.h>
 #include <rl_tools/nn/optimizers/adam/instance/operations_generic.h>
+#ifndef __APPLE__
 #include <rl_tools/nn/optimizers/adam/instance/operations_cuda.h>
+#endif
 #include <rl_tools/nn/operations_cpu_mux.h>
 #include <rl_tools/nn/layers/dense/operations_generic.h>
+#ifdef __APPLE__
+#include "metal_policy.h"
+#else
 #include <rl_tools/nn/layers/dense/operations_cuda.h>
+#endif
 #include <rl_tools/nn_models/mlp_unconditional_stddev/operations_generic.h>
 #include <rl_tools/nn_models/sequential/operations_generic.h>
 #include <rl_tools/nn/optimizers/adam/operations_generic.h>
+#ifndef __APPLE__
 #include <rl_tools/nn/optimizers/adam/operations_cuda.h>
+#endif
 #include <rl_tools/nn/loss_functions/mse/operations_generic.h>
+#ifndef __APPLE__
 #include <rl_tools/nn/loss_functions/mse/operations_cuda.h>
+#endif
 #include "actor.h"
 #include <rl_tools/rl/components/on_policy_runner/operations_cpu_mux.h>
+#ifndef __APPLE__
 #include <rl_tools/rl/algorithms/ppo/operations_cuda.h>
+#endif
 #include <rl_tools/rl/algorithms/ppo/operations_generic.h>
 #include "training_config.h"
 #include "checkpoint.h"
@@ -28,7 +42,11 @@
 
 namespace rlt = rl_tools;
 using DEVICE = rlt::devices::DEVICE_FACTORY<>;
+#ifdef __APPLE__
+using DEVICE_GPU = DEVICE;
+#else
 using DEVICE_GPU = rlt::devices::DEVICE_FACTORY_CUDA<>;
+#endif
 using namespace config;
 #if defined(TRAIN_STOP)
 using TRAINED = STOP_ENVIRONMENT;
@@ -42,7 +60,11 @@ constexpr const char *NAME = "/policy.tar", *CURVE = "/curve.csv", *TRAJECTORIES
 #endif
 using TRAINED_TASK = TRAINED::SPEC::TASK;
 using RNG = typename DEVICE::SPEC::RANDOM::ENGINE<>;
+#ifdef __APPLE__
+using RNG_GPU = rlt::devices::generic::random::ArrayENGINE<rlt::devices::generic::random::ArraySpecification<TI, N_ENVIRONMENTS, true>>;
+#else
 using RNG_GPU = rlt::devices::random::CUDA::ENGINE<rlt::devices::random::CUDA::Specification<TI, N_ENVIRONMENTS>>;
+#endif
 using BATCH = rlt::rl::environments::batch::Independent<rlt::rl::environments::batch::Specification<TRAINED, N_ENVIRONMENTS>>;
 namespace models = rlt::nn_models;
 using CRITIC_MODULE = models::sequential::Module<models::mlp::BindConfiguration<models::mlp::Configuration<TYPE_POLICY, TI, 1, 3, CRITIC_HIDDEN_DIM, actor::RELU, actor::IDENTITY>>>;
@@ -81,7 +103,11 @@ void configure(BATCH& batch, T hover_start, T severity, T caution = 1, T smoothe
         environment.caution = caution;
         environment.smoothest = smoothest;
     }
+#ifdef __APPLE__
+    std::copy(environments.begin(), environments.end(), rlt::data(batch.environments));
+#else
     cudaMemcpy(rlt::data(batch.environments), environments.data(), environments.size()*sizeof(TRAINED), cudaMemcpyHostToDevice);
+#endif
 }
 // deterministic policy, randomized vehicles and layouts, full detector-model/estimator loop
 void evaluate_policy(DEVICE_GPU& device_gpu, DEVICE& device, BATCH& environment, RUNNER& runner, RUNNER_BUFFER& runner_buffer, ACTOR_TYPE& policy, typename ACTOR_TYPE::template Buffer<true>& actor_buffer, RNG_GPU& rng_gpu, const std::string& trajectory_path){
@@ -175,7 +201,11 @@ void evaluate_policy(DEVICE_GPU& device_gpu, DEVICE& device, BATCH& environment,
     std::sort(lap_seconds.begin(), lap_seconds.end());
     const double survival = survivors/(double)N_ENVIRONMENTS, median_lap = lap_seconds.empty() ? 0 : lap_seconds[lap_seconds.size()/2];
     std::sort(top_speed.begin(), top_speed.end());
-    std::cout << "evaluation: survive 10 s " << survive_10/(double)N_ENVIRONMENTS << ", survive " << EVALUATION_STEPS*ENVIRONMENT_SPEC::DT << " s " << survival << ", laps per crash " << laps/std::max<double>(1, N_ENVIRONMENTS - survivors) << ", median lap " << median_lap << " s, mean speed " << speed_sum/steps << " m/s, median top speed " << top_speed[N_ENVIRONMENTS/2] << " m/s, position rmse " << std::sqrt(error_sum/steps) << " m\n";
+    std::cout << "evaluation: ";
+    if constexpr(EVALUATION_STEPS >= 1000){
+        std::cout << "survive 10 s " << survive_10/(double)N_ENVIRONMENTS << ", ";
+    }
+    std::cout << "survive " << EVALUATION_STEPS*ENVIRONMENT_SPEC::DT << " s " << survival << ", laps per crash " << laps/std::max<double>(1, N_ENVIRONMENTS - survivors) << ", median lap " << median_lap << " s, mean speed " << speed_sum/steps << " m/s, median top speed " << top_speed[N_ENVIRONMENTS/2] << " m/s, position rmse " << std::sqrt(error_sum/steps) << " m\n";
     std::cout << "crashes by next passage:";
     for(int count: crash_target){
         std::cout << " " << count;
@@ -300,7 +330,7 @@ int main(int argc, char** argv){
         collect(device_gpu, dataset, runner, runner_buffer, environment, ppo.actor, actor_buffers, ppo.critic, value_state, value_buffer, rng_gpu, typename PPO_SPEC::COLLECTION_MODE{});
         estimate_generalized_advantages(device_gpu, dataset, dataset.bootstrap_values, PPO_PARAMETERS{});
         train(device_gpu, ppo, dataset, actor_optimizer, critic_optimizer, ppo_buffers, actor_buffers, critic_buffers, rng_gpu);
-        if((iteration + 1) % 50 == 0){
+        if((iteration + 1) % 50 == 0 || iteration + 1 == ITERATIONS){
             copy(device_gpu, device, dataset.scalar_data, host_dataset.scalar_data);
             copy(device_gpu, device, runner.states, host_states);
             double reward_sum = 0, crashes = 0, passed = 0, error = 0;
@@ -324,7 +354,9 @@ int main(int argc, char** argv){
             }
         }
     }
+#ifndef __APPLE__
     cudaDeviceSynchronize();
+#endif
     copy(device_gpu, device, ppo.actor, ppo_cpu.actor);
 #if defined(TRAIN_STOP)
     save_actor<TRAINED::Observation>(device, ppo_cpu.actor, output + NAME, preset::FULL_AUTHORITY);
