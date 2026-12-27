@@ -154,6 +154,18 @@ namespace metal_training{
             return std::make_shared<Graph>(model, batch, training);
         }
     }
+    // Flight weights and running statistics never change. Upload them once outside the control loop.
+    std::shared_ptr<Graph> build_inference(Model& model){
+        @autoreleasepool{
+            auto graph = build(model, 1, false);
+            Feeds fixed = [NSMutableDictionary dictionary];
+            for(auto& input: graph->inputs) input(fixed);
+            graph->inputs.clear();
+            graph->inputs.emplace_back([fixed](Feeds feeds){ [feeds addEntriesFromDictionary:fixed]; });
+            graph->outputs.clear();
+            return graph;
+        }
+    }
     // Backpropagation recomputes the forward pass. Only this second pass updates running statistics.
     static void execute(Graph& g, const float* values, float* predictions, const float* output_gradient){
         @autoreleasepool{

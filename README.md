@@ -43,7 +43,7 @@ This takes 9 minutes on one RTX 5060 Ti, plus the hover policy (2.5 minutes on a
 
 ### Training on Apple silicon
 
-Use CMake 3.24 or newer and an Apple Clang with `__bf16` support. The macOS build selects HyperLux Metal for rendering and MPSGraph for detector and PPO forward and backward passes. Rollout inference uses Accelerate. The CPU runs the parallel flight simulator, image augmentation, losses and Adam updates. The detector uses float32 arithmetic with bfloat16 checkpoint weights. The training commands and tar formats are shared with CUDA. The video and hardware flight programs still require the Linux build.
+Use CMake 3.24 or newer and an Apple Clang with `__bf16` support. The macOS build selects HyperLux Metal for rendering and MPSGraph for detector and PPO forward and backward passes. Rollout inference uses Accelerate. The CPU runs the parallel flight simulator, image augmentation, losses and Adam updates. The detector uses float32 arithmetic with bfloat16 checkpoint weights. The training commands and tar formats are shared with CUDA. The default build includes the flight program and USB video receiver, so install pkg-config and libusb-1.0 and initialize the BirriaSDR and kepyur submodules before configuring.
 
 ```bash
 cmake -S . -B build-mac -DCMAKE_BUILD_TYPE=Release
@@ -56,6 +56,19 @@ export CONTA_SEARCH_PATH=/path/to/conta-shards/procthor
 Only the detector needs ProcTHOR. Run `build-mac/train_policy runs/1 1 --speed 1 --errors 0.5` to train just the race policy. The build also includes `train_hover`, `train_stop` and `train_policy-measured`.
 
 For a short end-to-end check, configure a separate build with `-DOPENRACE_SMOKE=ON` and set `OPENRACE_SCENE` to the path of one local ProcTHOR GLB before running `train.sh`. This runs three updates at the normal batch sizes, shortens evaluation, and uses the same scene for training and validation. Keep these test checkpoints separate from trained models.
+
+### Flight program on Apple silicon
+
+The detector runs on Metal. The following check uses the MT7921AU receiver at 5800 MHz and disables radio output with `-`.
+
+```bash
+cmake -S . -B build-mac -DCMAKE_BUILD_TYPE=Release
+cmake --build build-mac -j 8 --target fly fly-measured receive_video test_video
+./build-mac/test_video
+./build-mac/fly runs/1/policy.tar runs/1/detector.tar survey/layout.txt - 0 runs/look --video 5800
+```
+
+Omit `--video 5800` to pipe raw 720×484 RGBX frames on stdin. Check timing and tracking in receive-only mode before using a transmitter. For serial output the radio argument is the transmitter's `/dev/cu.*` path. Autonomous flight requires a GameController-compatible extended gamepad with a right shoulder button. Use `--deadman auto` with one controller or specify its vendor name. For manual input use `--manual auto` with one EdgeTX or OpenTX USB joystick or specify its product name. Check channel order, arming, release and disconnect behavior with props removed as part of bring-up. The macOS hardware paths still need physical verification.
 
 ## Check without hardware
 

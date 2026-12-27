@@ -1,6 +1,9 @@
 #pragma once
 #include "radio.h"
 #include <algorithm>
+#ifdef __APPLE__
+#include "mac_controls.h"
+#else
 #include <fcntl.h>
 #include <filesystem>
 #include <linux/input.h>
@@ -8,11 +11,17 @@
 #include <string>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#endif
 
 // An EdgeTX radio in USB joystick mode: its channels 1 to 8 arrive as axes 0 to 7, in the same order as on the radio link (airframe.h). A radio that is unplugged counts as disarmed.
 struct Sticks{
     // Feel of the sticks: the default "Actual" rates of Betaflight and its throttle limit. The rates set on the aircraft (airframe.h) are for the policies and nearly 3 times as sensitive around the centre.
     static constexpr float RATE_CENTER = 70, RATE_MAX = 670, THROTTLE_LIMIT = 0.6; // deg/s, deg/s, 1
+#ifdef __APPLE__
+    MacRadio radio;
+    int arm_axis;
+    explicit Sticks(const std::string& path, int arm_axis): radio(path), arm_axis(arm_axis){
+#else
     int device = -1, arm_axis;
     explicit Sticks(const std::string& path, int arm_axis): arm_axis(arm_axis){ // "auto": the only connected radio
         if(path != "auto"){
@@ -33,6 +42,7 @@ struct Sticks{
                 }
             }
         }
+#endif
         float command[4];
         bool armed;
         if(!read(command, armed)){
@@ -40,6 +50,11 @@ struct Sticks{
         }
     }
     Sticks(const Sticks&) = delete;
+#ifdef __APPLE__
+    bool axis(int number, float& value) const{
+        return radio.axis(number, value);
+    }
+#else
     ~Sticks(){
         ::close(device);
     }
@@ -51,6 +66,7 @@ struct Sticks{
         value = 2*(float)(info.value - info.minimum)/(info.maximum - info.minimum) - 1;
         return true;
     }
+#endif
     // the present state, as throttle and body rates like the commands of the policies
     bool read(float command[4], bool& armed) const{
         float roll, pitch, throttle, yaw, arm;

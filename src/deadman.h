@@ -1,4 +1,7 @@
 #pragma once
+#ifdef __APPLE__
+#include "mac_controls.h"
+#else
 #include <fcntl.h>
 #include <filesystem>
 #include <linux/input.h>
@@ -47,3 +50,4 @@ struct Deadman{
         return ioctl(device, EVIOCGKEY(sizeof(keys)), keys) >= 0 && has(keys, BUTTON);
     }
 };
+#endif

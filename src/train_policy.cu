@@ -269,8 +269,12 @@ int main(int argc, char** argv){
     malloc(device_gpu, rng_gpu);
     init(device_gpu, rng_gpu, seed);
     if(!finishes.empty()){
+#ifdef __APPLE__
+        finishes_gpu = finishes.data();
+#else
         cudaMalloc(&finishes_gpu, finishes.size()*sizeof(TRAINED::State));
         cudaMemcpy(finishes_gpu, finishes.data(), finishes.size()*sizeof(TRAINED::State), cudaMemcpyHostToDevice);
+#endif
     }
     BATCH environment;
     malloc(device_gpu, environment);

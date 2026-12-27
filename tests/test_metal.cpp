@@ -50,6 +50,10 @@ int main(){
 
     // Compare the post-update inference path against the RLtools CPU implementation.
     metal_training::forward(*eval, image.data(), prediction.data());
+    auto flight = metal_training::build_inference(model);
+    std::vector<float> frozen(prediction.size());
+    metal_training::forward(*flight, image.data(), frozen.data());
+    for(size_t i = 0; i < prediction.size(); i++) check(frozen[i], prediction[i], 1e-5);
     metal_training::Model::Buffer<true> buffer;
     Tensor<tensor::Specification<d::T, d::TI, metal_training::Model::INPUT_SHAPE>> input;
     Tensor<tensor::Specification<d::T, d::TI, metal_training::Model::OUTPUT_SHAPE>> output;
