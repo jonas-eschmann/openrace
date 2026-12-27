@@ -10,9 +10,7 @@
 #endif
 #include <rl_tools/nn/operations_cpu_mux.h>
 #include <rl_tools/nn/layers/dense/operations_generic.h>
-#ifdef __APPLE__
-#include "metal_policy.h"
-#else
+#ifndef __APPLE__
 #include <rl_tools/nn/layers/dense/operations_cuda.h>
 #endif
 #include <rl_tools/nn_models/mlp_unconditional_stddev/operations_generic.h>
@@ -90,7 +88,7 @@ double seconds_since(const std::chrono::steady_clock::time_point& start){
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
-T speed_limit = TRAINED_TASK::SPEED_LIMIT, errors = 1, draughts = 1, crash = 1; // --speed, --errors, --draughts, --crash
+T speed_limit = TRAINED_TASK::SPEED_LIMIT, errors = 1, draughts = 1, crash_factor = 1; // --speed, --errors, --draughts, --crash
 TI iterations = ITERATIONS; // --iterations
 std::vector<TRAINED::State> finishes; // --finishes
 TRAINED::State* finishes_gpu = nullptr;
@@ -102,7 +100,7 @@ void configure(BATCH& batch, T hover_start, T severity, T caution = 1, T smoothe
         environment.errors = errors;
         environment.speed_limit = speed_limit;
         environment.draughts = draughts;
-        environment.crash = crash;
+        environment.crash = crash_factor;
         environment.finishes = finishes_gpu;
         environment.n_finishes = finishes.size();
         environment.caution = caution;
@@ -115,10 +113,15 @@ void configure(BATCH& batch, T hover_start, T severity, T caution = 1, T smoothe
 #endif
 }
 // deterministic policy, randomized vehicles and layouts, full detector-model/estimator loop
-void evaluate_policy(DEVICE_GPU& device_gpu, DEVICE& device, BATCH& environment, RUNNER& runner, RUNNER_BUFFER& runner_buffer, ACTOR_TYPE& policy, typename ACTOR_TYPE::template Buffer<true>& actor_buffer, RNG_GPU& rng_gpu, const std::string& trajectory_path){
+template<typename ActorBuffer>
+void evaluate_policy(DEVICE_GPU& device_gpu, DEVICE& device, BATCH& environment, RUNNER& runner, RUNNER_BUFFER& runner_buffer, ACTOR_TYPE& policy, ActorBuffer& actor_buffer, RNG_GPU& rng_gpu, const std::string& trajectory_path){
     using namespace rl_tools;
+#ifdef __APPLE__
+    auto& states = runner.states;
+#else
     HOST_STATES states;
     malloc(device, states);
+#endif
     rlt::Tensor<rlt::tensor::Specification<T, TI, rlt::tensor::Shape<TI, N_ENVIRONMENTS, TRAINED::Observation::DIM>>> observations;
     malloc(device_gpu, observations);
     reset(device_gpu, runner, environment, rng_gpu);
@@ -131,6 +134,9 @@ void evaluate_policy(DEVICE_GPU& device_gpu, DEVICE& device, BATCH& environment,
     std::ofstream trajectory(trajectory_path);
     trajectory << "environment,step,x,y,z,qw,qx,qy,qz,vx,vy,vz,ex,ey,ez,std,target,throttle,p,q,r\n";
     for(TI step_i = 1; step_i <= EVALUATION_STEPS; step_i++){
+#ifdef __APPLE__
+        metal_training::evaluate_step(device_gpu, environment, runner, runner_buffer, actor_buffer, observations, rng_gpu);
+#else
         observe(device_gpu, environment, runner.env_parameters, runner.states, TRAINED::Observation{}, observations, rng_gpu);
         auto inputs = reshape_row_major(device_gpu, observations, typename ACTOR_TYPE::INPUT_SHAPE{});
         auto actions = reshape_row_major(device_gpu, runner_buffer.actions, typename ACTOR_TYPE::OUTPUT_SHAPE{});
@@ -138,6 +144,7 @@ void evaluate_policy(DEVICE_GPU& device_gpu, DEVICE& device, BATCH& environment,
         step(device_gpu, environment, runner.env_parameters, runner.states, runner_buffer.actions, runner_buffer.next_states, rng_gpu);
         copy(device_gpu, device_gpu, runner_buffer.next_states, runner.states);
         copy(device_gpu, device, runner.states, states);
+#endif
         for(TI i = 0; i < N_ENVIRONMENTS; i++){
             if(crash_step[i]){
                 continue;
@@ -224,7 +231,9 @@ void evaluate_policy(DEVICE_GPU& device_gpu, DEVICE& device, BATCH& environment,
     metra::log("drone-racing/policy/median-lap-seconds", median_lap);
     metra::log("drone-racing/policy/position-rmse", std::sqrt(error_sum/steps));
     free(device_gpu, observations);
+#ifndef __APPLE__
     free(device, states);
+#endif
 }
 
 int main(int argc, char** argv){
@@ -241,7 +250,7 @@ int main(int argc, char** argv){
             draughts = std::stof(argv[argc - 1]);
         }
         else if(option == "--crash"){ // of the race: how many times TASK::CRASH a crash costs
-            crash = std::stof(argv[argc - 1]);
+            crash_factor = std::stof(argv[argc - 1]);
         }
         else if(option == "--iterations"){
             iterations = std::stoul(argv[argc - 1]);
@@ -310,28 +319,35 @@ int main(int argc, char** argv){
     reset_optimizer_state(device_gpu, critic_optimizer, ppo.critic);
 #ifdef __APPLE__
     auto ppo_buffers = metal_training::build_ppo(ppo);
+    auto actor_buffers = metal_training::build_rollout(ppo);
 #else
     PPO_BUFFERS ppo_buffers;
     malloc(device_gpu, ppo_buffers);
-#endif
     typename ACTOR_TYPE::template Buffer<true> actor_buffers;
     typename CRITIC_TYPE::template Buffer<true> critic_buffers;
     on_policy_runner::ValueState<CRITIC_TYPE, DATASET_SPEC> value_state;
     on_policy_runner::ValueBuffer<CRITIC_TYPE, DATASET_SPEC> value_buffer;
-    DATASET dataset, host_dataset;
-    RUNNER runner;
-    RUNNER_BUFFER runner_buffer;
     malloc(device_gpu, actor_buffers);
     malloc(device_gpu, critic_buffers);
     malloc(device_gpu, value_state);
     malloc(device_gpu, value_buffer);
+#endif
+    DATASET dataset;
+    RUNNER runner;
+    RUNNER_BUFFER runner_buffer;
     malloc(device_gpu, dataset);
-    malloc(device, host_dataset);
     malloc(device_gpu, runner);
     malloc(device_gpu, runner_buffer);
     init(device_gpu, runner, environment, rng_gpu);
+#ifdef __APPLE__
+    auto& host_dataset = dataset;
+    auto& host_states = runner.states;
+#else
+    DATASET host_dataset;
     HOST_STATES host_states;
+    malloc(device, host_dataset);
     malloc(device, host_states);
+#endif
     std::ofstream curve(output + CURVE);
     curve << "iteration,seconds,reward,crashes_per_second,passed,estimate_error\n";
     for(TI iteration = 0; iteration < iterations; iteration++){
@@ -346,16 +362,24 @@ int main(int argc, char** argv){
             get_ref(device, actor_optimizer_cpu.parameters, (TI)0).alpha = iteration < CRITIC_WARM_UP ? 0 : FINAL_LEARNING_RATE + (WARM_START_LEARNING_RATE - FINAL_LEARNING_RATE)*remaining;
         }
         copy(device, device_gpu, actor_optimizer_cpu.parameters, actor_optimizer.parameters);
+#ifdef __APPLE__
+        metal_training::collect(device_gpu, dataset, runner, runner_buffer, environment, ppo.actor, actor_buffers, rng_gpu);
+#else
         collect(device_gpu, dataset, runner, runner_buffer, environment, ppo.actor, actor_buffers, ppo.critic, value_state, value_buffer, rng_gpu, typename PPO_SPEC::COLLECTION_MODE{});
+#endif
         estimate_generalized_advantages(device_gpu, dataset, dataset.bootstrap_values, PPO_PARAMETERS{});
 #ifdef __APPLE__
         metal_training::train(device_gpu, ppo, dataset, actor_optimizer, critic_optimizer, ppo_buffers);
 #else
         train(device_gpu, ppo, dataset, actor_optimizer, critic_optimizer, ppo_buffers, actor_buffers, critic_buffers, rng_gpu);
 #endif
-        if((iteration + 1) % 50 == 0 || iteration + 1 == ITERATIONS){
+        if((iteration + 1) % 50 == 0 || iteration + 1 == iterations){
+#ifdef __APPLE__
+            metal_training::report_thermal_pressure();
+#else
             copy(device_gpu, device, dataset.scalar_data, host_dataset.scalar_data);
             copy(device_gpu, device, runner.states, host_states);
+#endif
             double reward_sum = 0, crashes = 0, passed = 0, error = 0;
             for(TI i = 0; i < DATASET_SPEC::STEPS_TOTAL; i++){
                 reward_sum += get(host_dataset.rewards, i, 0);

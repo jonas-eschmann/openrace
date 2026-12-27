@@ -1,10 +1,10 @@
 #pragma once
 #include "config.h"
 #include "metal_graph.h"
-#include <rl_tools/nn_models/mlp/network.h>
-#include <rl_tools/rl/environments/batch/operations_generic.h>
-#include <rl_tools/rl/components/on_policy_runner/operations_generic_common.h>
+#include <rl_tools/rl/components/on_policy_runner/operations_generic.h>
+#include <rl_tools/rl/algorithms/ppo/ppo.h>
 #include <dispatch/dispatch.h>
+#include <vector>
 
 namespace metal_training{
     template<size_t N, typename Function>
@@ -27,76 +27,93 @@ namespace metal_training{
         return {rl_tools::data(layer.weights.parameters), rl_tools::data(layer.biases.parameters), nullptr, nullptr, Layer::SPEC::INPUT_DIM, Layer::SPEC::OUTPUT_DIM};
     }
 
-    template<typename S>
-    Graph& policy_graph(const rl_tools::nn_models::mlp::NeuralNetworkForward<S>& model){
+    template<typename Model>
+    std::shared_ptr<Graph> inference(const Model& model){
+        using S = typename Model::SPEC;
         using Activation = rl_tools::nn::activation_functions::ActivationFunction;
         static_assert(S::NUM_LAYERS == 3 && S::HIDDEN_ACTIVATION_FUNCTION == Activation::RELU && S::OUTPUT_ACTIVATION_FUNCTION == Activation::IDENTITY);
-        static thread_local std::shared_ptr<Graph> graph;
-        static thread_local const void* owner = nullptr;
-        if(owner != &model){
-            const Dense layers[] = {dense(model.input_layer), dense(model.hidden_layers[0]), dense(model.output_layer)};
-            graph = build(S::INTERNAL_BATCH_SIZE, layers);
-            owner = &model;
-        }
-        return *graph;
-    }
-}
-
-// These overloads must be visible before the generic MLP tensor and rollout operations.
-namespace rl_tools{
-    template<typename S, typename I, typename O, typename B, typename RNG, typename ModeType>
-    void evaluate(devices::DEVICE_FACTORY<>&, const nn_models::mlp::NeuralNetworkForward<S>& model, const Matrix<I>& input, Matrix<O>& output, nn_models::mlp::NeuralNetworkBuffers<B>& buffer, RNG&, const Mode<ModeType>&){
-        static_assert(I::ROW_PITCH == I::COLS && I::ROWS == S::INTERNAL_BATCH_SIZE && I::ROWS == O::ROWS);
-        if constexpr(O::ROW_PITCH == O::COLS){
-            metal_training::forward(metal_training::policy_graph(model), input._data, output._data);
-        }
-        else{
-            // Actions and values are strided views into the rollout's scalar data.
-            metal_training::forward(metal_training::policy_graph(model), input._data, buffer.tick._data);
-            for(size_t i = 0; i < O::ROWS; i++) std::copy_n(buffer.tick._data + i*O::COLS, O::COLS, output._data + i*O::ROW_PITCH);
-        }
+        const Dense layers[] = {dense(model.input_layer), dense(model.hidden_layers[0]), dense(model.output_layer)};
+        return build(S::INTERNAL_BATCH_SIZE, layers);
     }
 
-    template<typename S, typename P, typename State, typename Action, typename Next, typename R>
-    void step(devices::DEVICE_FACTORY<>& device, rl::environments::batch::Independent<S>& batch, Tensor<P>& parameters, Tensor<State>& states, const Tensor<Action>& actions, Tensor<Next>& next_states, devices::generic::random::ArrayENGINE<R>& rng){
-        metal_training::parallel_environments<S::INSTANCES>([&](size_t i){
-            auto action = matrix_view(device, view(device, actions, i));
-            step(device, get_ref(device, batch.environments, i), get_ref(device, parameters, i), get_ref(device, states, i), action, get_ref(device, next_states, i), instance_rng<S::INSTANCES>(rng, i));
+    struct Rollout{
+        std::shared_ptr<Graph> actor, critic;
+        std::vector<float> means, values;
+    };
+
+    template<typename Spec>
+    Rollout build_rollout(rl_tools::rl::algorithms::PPO<Spec>& ppo){
+        using P = typename Spec::PARAMETERS;
+        constexpr auto n = Spec::ENVIRONMENT::INSTANCES;
+        static_assert(n == P::BATCH_SIZE && !P::STATEFUL_ACTOR_AND_CRITIC && !P::IGNORE_TERMINATION && P::BOOTSTRAP_TRUNCATIONS);
+        return {inference(rl_tools::get_last_layer(ppo.actor)), inference(rl_tools::get_last_layer(ppo.critic)), std::vector<float>(n*Spec::ENVIRONMENT::ACTION_DIM), std::vector<float>(n)};
+    }
+
+    template<typename Device, typename Batch, typename Runner, typename Buffer, typename Observations, typename RNG>
+    void evaluate_step(Device& device, Batch& batch, Runner& runner, Buffer& buffer, Rollout& rollout, Observations& observations, RNG& rng){
+        using namespace rl_tools;
+        constexpr auto n = Batch::INSTANCES;
+        parallel_environments<n>([&](size_t i){
+            observe_instance(device, get_ref(device, batch.environments, i), get_ref(device, runner.env_parameters, i), get_ref(device, runner.states, i), typename Batch::Observation{}, observations, i, instance_rng<n>(rng, i));
         });
-    }
-
-    template<typename D, typename LogStd, typename Actions, typename R>
-    void sample_actions(devices::DEVICE_FACTORY<>& device, rl::components::on_policy_runner::Dataset<D>& dataset, const Matrix<LogStd>& log_std, Tensor<Actions>& actions, typename D::TI t, devices::generic::random::ArrayENGINE<R>& rng){
-        constexpr auto n = D::SPEC::N_ENVIRONMENTS;
-        metal_training::parallel_environments<n>([&](size_t i){
-            sample_actions_env(device, dataset, log_std, actions, t, i, instance_rng<n>(rng, i));
-        });
-    }
-
-    // Keep a transition and its observations on the same worker. Each aircraft owns its RNG.
-    template<typename D, typename S, typename B, typename R>
-    void epilogue(devices::DEVICE_FACTORY<>& device, rl::components::on_policy_runner::Dataset<D>& dataset, rl::components::OnPolicyRunner<S>& runner, rl::components::on_policy_runner::Buffer<S>& buffer, rl::environments::batch::Independent<B>& batch, devices::generic::random::ArrayENGINE<R>& rng, typename S::TI t){
-        metal_training::parallel_environments<S::N_ENVIRONMENTS>([&](size_t i){
-            auto& env = get_ref(device, batch.environments, i);
-            auto& parameters = get_ref(device, runner.env_parameters, i);
-            auto& state = get_ref(device, runner.states, i);
-            auto& next = get_ref(device, buffer.next_states, i);
-            auto& engine = instance_rng<S::N_ENVIRONMENTS>(rng, i);
+        forward(*rollout.actor, data(observations), data(buffer.actions));
+        parallel_environments<n>([&](size_t i){
             auto action = matrix_view(device, view(device, buffer.actions, i));
-            step(device, env, parameters, state, action, next, engine);
-            const auto r = reward(device, env, parameters, state, action, next, engine);
-            const bool done = terminated(device, env, parameters, next, engine);
-            set(device, buffer.rewards, r, i);
-            set(device, buffer.terminated, done, i);
-            state = next;
-            record_transition(device, dataset, runner, r, done, t, i);
-            if constexpr(S::COLLECT_NEXT_OBSERVATIONS){
-                observe_instance(device, env, parameters, state, typename S::OBSERVATION_PRIVILEGED{}, buffer.next_observations_privileged, i, engine);
-            }
-            if(get(device, runner.reset, i)){
-                reset_instance(device, runner, batch.environments, i, engine);
-            }
-            observe_instance(device, dataset, env, parameters, state, t + 1, i, engine);
+            step(device, get_ref(device, batch.environments, i), get_ref(device, runner.env_parameters, i), get_ref(device, runner.states, i), action, get_ref(device, buffer.next_states, i), instance_rng<n>(rng, i));
         });
+        std::swap(runner.states, buffer.next_states);
+    }
+
+    template<typename Device, typename Dataset, typename Runner, typename Buffer, typename Batch, typename Actor, typename RNG>
+    void collect(Device& device, Dataset& dataset, Runner& runner, Buffer& buffer, Batch& batch, Actor& actor, Rollout& rollout, RNG& rng){
+        using namespace rl_tools;
+        using S = typename Runner::SPEC;
+        constexpr auto n = S::N_ENVIRONMENTS, steps = Dataset::STEPS_PER_ENV, actions = Batch::ACTION_DIM;
+        constexpr auto obs = S::OBSERVATION::DIM, priv = S::OBSERVATION_PRIVILEGED::DIM;
+        static_assert(S::COLLECT_NEXT_OBSERVATIONS && !S::TRUNCATE_ON_EACH_ITERATION && S::STEP_LIMIT >= steps);
+        auto log_std = matrix_view(device, get_last_layer(actor).log_std.parameters);
+        prologue(device, dataset, runner, batch, rng);
+        set_all(device, buffer.next_observations_privileged, 0.f);
+        const auto critic = [&](size_t t){
+            forward(*rollout.critic, data(dataset.all_observations_privileged) + t*n*priv, rollout.values.data());
+            for(size_t i = 0; i < n; i++) set(dataset.all_values, t*n+i, 0, rollout.values[i]);
+        };
+        auto group = dispatch_group_create();
+        auto queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+        for(size_t t = 0; t < steps; t++){
+            forward(*rollout.actor, data(dataset.all_observations) + t*n*obs, rollout.means.data());
+            // The critic reads row t while the simulator writes row t+1. Each aircraft owns its RNG.
+            dispatch_group_async(group, queue, ^{ critic(t); });
+            std::swap(runner.states, buffer.next_states);
+            parallel_environments<n>([&](size_t i){
+                auto& engine = instance_rng<n>(rng, i);
+                for(size_t j = 0; j < actions; j++) set(dataset.actions_mean, t*n+i, j, rollout.means[i*actions+j]);
+                sample_actions_env(device, dataset, log_std, buffer.actions, t, i, engine);
+                auto& env = get_ref(device, batch.environments, i);
+                auto& parameters = get_ref(device, runner.env_parameters, i);
+                auto& state = get_ref(device, buffer.next_states, i);
+                auto& next = get_ref(device, runner.states, i);
+                auto action = matrix_view(device, view(device, buffer.actions, i));
+                step(device, env, parameters, state, action, next, engine);
+                const auto r = reward(device, env, parameters, state, action, next, engine);
+                const bool done = terminated(device, env, parameters, next, engine);
+                record_transition(device, dataset, runner, r, done, t, i);
+                if(get(device, runner.reset, i)){
+                    // At most one time limit per aircraft fits in a rollout. Save its observation before resetting.
+                    if(!done) observe_instance(device, env, parameters, next, typename S::OBSERVATION_PRIVILEGED{}, buffer.next_observations_privileged, i, engine);
+                    reset_instance(device, runner, batch.environments, i, engine);
+                }
+                observe_instance(device, dataset, env, parameters, next, t+1, i, engine);
+            });
+            dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+        }
+        dispatch_release(group);
+        // A continuing transition bootstraps from the next row. Only timeouts need an extra critic pass.
+        critic(steps);
+        forward(*rollout.critic, data(buffer.next_observations_privileged), rollout.values.data());
+        for(size_t i = 0; i < Dataset::STEPS_TOTAL; i++){
+            const float v = get(dataset.truncated, i, 0) ? rollout.values[i%n] : get(dataset.all_values, i+n, 0);
+            set(dataset.bootstrap_values, i, 0, get(dataset.terminated, i, 0) ? 0.f : v);
+        }
     }
 }

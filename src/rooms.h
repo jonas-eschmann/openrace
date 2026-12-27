@@ -3,6 +3,9 @@
 #include "detector_kernels.h"
 #include <iostream>
 #include <memory>
+#ifdef __APPLE__
+#include <future>
+#endif
 
 // Renderers over a set of rooms that each contain one randomly assembled course
 namespace rl_tools::racing::scene{
@@ -21,7 +24,9 @@ namespace rl_tools::racing::scene{
         using TI = T_TI;
         static constexpr TI ROOMS = T_ROOMS, CAMERAS = T_CAMERAS;
         using SPEC = hyperlux::Specification<RenderConfig<TI, CAMERAS, T_BLUR_SAMPLES>>;
+#ifndef __APPLE__
         hyperlux::AssetLibrary<SPEC> library;
+#endif
         std::vector<std::unique_ptr<HyperLux<SPEC>>> renderers;
         std::vector<Pose<float>> sites;
         std::vector<Layout<float, config::COURSE::GATES>> layouts, surveys; // built course and its (slightly wrong) survey
@@ -31,10 +36,14 @@ namespace rl_tools::racing::scene{
         using namespace rl_tools;
         using ROOMS_TYPE = Rooms<TI, CAMERAS, ROOMS, BLUR>;
         using SPEC = typename ROOMS_TYPE::SPEC;
-        rl_tools::malloc(device, rooms.library);
         hyperlux::datasets::procthor::Train200::Corpus corpus;
         enumerate(device, hyperlux::datasets::procthor::Train200{}, corpus);
-        for(TI room_i = 0; room_i < ROOMS; room_i++){
+        rooms.layouts.resize(ROOMS);
+        rooms.surveys.resize(ROOMS);
+        rooms.sites.resize(ROOMS);
+        rooms.renderers.resize(ROOMS);
+        std::vector<int> obstructions(ROOMS);
+        const auto prepare = [&](DEVICE& device, TI room_i){
             std::mt19937 rng(seed*7919 + room_i);
             hyperlux::Bundle<float> bundle;
 #ifdef OPENRACE_SMOKE
@@ -56,16 +65,43 @@ namespace rl_tools::racing::scene{
             devices::DefaultCPU host;
             init(host, engine, seed*7919 + room_i);
             sample_initial_parameters(host, environment, parameters, engine);
-            rooms.layouts.push_back(parameters.actual);
-            rooms.surveys.push_back(parameters.surveyed);
-            rooms.sites.push_back(add_course<config::COURSE>(host, bundle.scene, parameters.actual, site, rng));
+            rooms.layouts[room_i] = parameters.actual;
+            rooms.surveys[room_i] = parameters.surveyed;
+            rooms.sites[room_i] = add_course<config::COURSE>(host, bundle.scene, parameters.actual, site, rng);
+            obstructions[room_i] = site.obstructions;
+            auto& renderer = rooms.renderers[room_i];
+            renderer = std::make_unique<HyperLux<SPEC>>();
+#ifdef __APPLE__
+            // HyperLux Metal uploads a separate copy per renderer and can release the host bundle after init.
+            rl_tools::malloc(device, *renderer);
+            init(device, *renderer, bundle);
+#else
             bundle.metadata.content_hash += "-course-" + std::to_string(seed) + "-" + std::to_string(room_i);
             const TI scene = insert(device, rooms.library, bundle);
-            rooms.renderers.push_back(std::make_unique<HyperLux<SPEC>>());
-            rl_tools::malloc(device, *rooms.renderers.back(), rooms.library);
-            init(device, *rooms.renderers.back(), rooms.library, scene);
-            if(site.obstructions > 0){
-                std::cout << "room " << room_i << " has " << site.obstructions << " triangles inside the flight volume" << std::endl;
+            rl_tools::malloc(device, *renderer, rooms.library);
+            init(device, *renderer, rooms.library, scene);
+#endif
+        };
+#ifdef __APPLE__
+        // Bound concurrent GLB decodes. Each worker owns its device and writes disjoint room slots.
+        constexpr TI workers = std::min<TI>(8, ROOMS);
+        std::vector<std::future<void>> jobs;
+        for(TI i = 0; i < workers; i++){
+            jobs.emplace_back(std::async(std::launch::async, [&, i]{
+                DEVICE local;
+                init(local);
+                local.logger.verbosity = device.logger.verbosity;
+                for(TI room_i = i; room_i < ROOMS; room_i += workers) prepare(local, room_i);
+            }));
+        }
+        for(auto& job: jobs) job.get();
+#else
+        rl_tools::malloc(device, rooms.library);
+        for(TI room_i = 0; room_i < ROOMS; room_i++) prepare(device, room_i);
+#endif
+        for(TI room_i = 0; room_i < ROOMS; room_i++){
+            if(obstructions[room_i] > 0){
+                std::cout << "room " << room_i << " has " << obstructions[room_i] << " triangles inside the flight volume" << std::endl;
             }
         }
     }
@@ -74,6 +110,8 @@ namespace rl_tools::racing::scene{
         for(auto& renderer: rooms.renderers){
             rl_tools::free(device, *renderer);
         }
+#ifndef __APPLE__
         rl_tools::free(device, rooms.library);
+#endif
     }
 }

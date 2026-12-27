@@ -20,7 +20,7 @@ namespace metal_training{
     }
 
     template<typename P, typename Dataset>
-    void minibatch(PPOBatch& batch, const Dataset& dataset, size_t offset){
+    void minibatch(PPOInputs& batch, const Dataset& dataset, size_t offset){
         using namespace rl_tools;
         constexpr auto n = P::BATCH_SIZE;
         constexpr auto obs = Dataset::SPEC::OBSERVATION::DIM, priv = Dataset::SPEC::OBSERVATION_PRIVILEGED::DIM;
@@ -40,19 +40,21 @@ namespace metal_training{
         mean /= n;
         const float stddev = std::sqrt(std::max(0.f, square/n - mean*mean));
         for(size_t i = 0; i < n; i++) batch.advantages[i] = (batch.advantages[i] - mean)/(stddev + P::ADVANTAGE_EPSILON);
-        gradients(batch);
     }
 
     template<typename Device, typename Spec, typename Dataset, typename Optimizer>
     void train(Device& device, rl_tools::rl::algorithms::PPO<Spec>& ppo, const Dataset& dataset, Optimizer& actor, Optimizer& critic, PPOBatch& batch){
         using P = typename Spec::PARAMETERS;
-        static_assert(Dataset::STEPS_TOTAL % P::BATCH_SIZE == 0);
-        for(size_t epoch = 0; epoch < P::N_EPOCHS; epoch++){
-            for(size_t offset = 0; offset < Dataset::STEPS_TOTAL; offset += P::BATCH_SIZE){
-                minibatch<P>(batch, dataset, offset);
-                rl_tools::step(device, actor, ppo.actor);
-                rl_tools::step(device, critic, ppo.critic);
-            }
+        constexpr size_t batches = Dataset::STEPS_TOTAL/P::BATCH_SIZE, updates = P::N_EPOCHS*batches;
+        static_assert(updates > 0 && Dataset::STEPS_TOTAL % P::BATCH_SIZE == 0);
+        minibatch<P>(batch.inputs[0], dataset, 0);
+        for(size_t i = 0; i < updates; i++){
+            start_gradients(batch, i%2);
+            // Prepare the next minibatch while Metal differentiates this one. Adam still runs after every minibatch.
+            if(i + 1 < updates) minibatch<P>(batch.inputs[(i+1)%2], dataset, ((i+1)%batches)*P::BATCH_SIZE);
+            finish_gradients(batch);
+            rl_tools::step(device, actor, ppo.actor);
+            rl_tools::step(device, critic, ppo.critic);
         }
     }
 }
