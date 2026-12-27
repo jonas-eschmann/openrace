@@ -1,4 +1,4 @@
-# Autonomous whoop racing: NewBeeDrone Hummingbird V4 around four pop-up gates
+# OpenRace
 
 Analog video in, stick commands out, both on the ground station. Nothing on the aircraft changes except the Betaflight settings below.
 
