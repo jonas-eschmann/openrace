@@ -1,5 +1,6 @@
 #pragma once
 #include "config.h"
+#include "degradation.h"
 #include <rl_tools/nn/layers/conv2d/layer.h>
 #include <rl_tools/nn/layers/resnet_block/layer.h>
 #include <rl_tools/nn_models/sequential/model.h>
@@ -36,10 +37,6 @@ namespace rl_tools::racing::detector{
     template <typename CAPABILITY, TI BATCH>
     using MODEL = nn_models::sequential::Build<CAPABILITY, MODULE, INPUT_SHAPE<BATCH>>;
 
-    template <typename OUTPUT>
-    RL_TOOLS_FUNCTION_PLACEMENT OUTPUT normalize_pixel(float value){
-        return (OUTPUT)((value - 0.45f)*4);
-    }
     template <typename INPUT>
     RL_TOOLS_FUNCTION_PLACEMENT float restore_pixel(INPUT value){
         return (float)value/4 + 0.45f;
