@@ -13,6 +13,22 @@ make -C /vm/data/drone-racing/build -j5 train_detector train_policy train_hover 
 
 This takes 9 minutes on one RTX 5060 Ti, plus the hover policy (2.5 minutes on an RTX 5090). `fly` expects `hover.tar` next to `policy.tar`. The detector only depends on the look of the gates and the camera; the policy only on course, aircraft and error model. A change of one does not require retraining the other.
 
+### Training on Apple silicon
+
+Use CMake 3.24 or newer and an Apple Clang with `__bf16` support. The macOS build selects HyperLux Metal for rendering and MPSGraph for detector and PPO forward and backward passes. Rollout inference uses Accelerate. The CPU runs the parallel flight simulator, image augmentation, losses and Adam updates. The detector uses float32 arithmetic with bfloat16 checkpoint weights. The training commands and tar formats are shared with CUDA. The video and hardware flight programs still require the Linux build.
+
+```bash
+cmake -S . -B build-mac -DCMAKE_BUILD_TYPE=Release
+cmake --build build-mac -j 8
+ctest --test-dir build-mac --output-on-failure
+export CONTA_SEARCH_PATH=/path/to/conta-shards/procthor
+./train.sh build-mac runs/1 1
+```
+
+Only the detector needs ProcTHOR. Run `build-mac/train_policy runs/1 1 --speed 1 --errors 0.5` to train just the race policy. The build also includes `train_hover`, `train_stop` and `train_policy-measured`.
+
+For a short end-to-end check, configure a separate build with `-DOPENRACE_SMOKE=ON` and set `OPENRACE_SCENE` to the path of one local ProcTHOR GLB before running `train.sh`. This runs three updates at the normal batch sizes, shortens evaluation, and uses the same scene for training and validation. Keep these test checkpoints separate from trained models.
+
 ## Check without hardware
 
 ```bash

@@ -2,19 +2,32 @@
 #include "rooms.h"
 #include <stb_image_write.h>
 #include <chrono>
+#ifdef __APPLE__
+#include "metal_detector.h"
+#include <dispatch/dispatch.h>
+#endif
 
 namespace rlt = rl_tools;
 namespace detector = rlt::racing::detector;
 using DEVICE = rlt::devices::DEVICE_FACTORY<>;
+#ifdef __APPLE__
+using DEVICE_GPU = DEVICE;
+#else
 using DEVICE_GPU = rlt::devices::DEVICE_FACTORY_CUDA<rlt::hyperlux::device::Specification<rlt::devices::DefaultCUDASpecification, DEVICE>>;
+#endif
 using TI = config::TI;
 using config::CAMERA;
 
 namespace training{
-    constexpr TI ROOMS = 40, ROOMS_PER_BATCH = 4, CAMERAS = 8, BATCH = ROOMS_PER_BATCH*CAMERAS;
-    constexpr TI VALIDATION_ROOMS = 8, FIRST_VALIDATION_ROOM = 150;
+    constexpr TI ROOMS_PER_BATCH = 4, CAMERAS = 8, BATCH = ROOMS_PER_BATCH*CAMERAS;
     constexpr TI REAL = 12; // of the batch are pictures of the real camera, if there are any
+#ifdef OPENRACE_SMOKE
+    constexpr TI ROOMS = 1, VALIDATION_ROOMS = 1, FIRST_VALIDATION_ROOM = 0;
+    constexpr int STEPS = 3;
+#else
+    constexpr TI ROOMS = 40, VALIDATION_ROOMS = 8, FIRST_VALIDATION_ROOM = 150;
     constexpr int STEPS = 2700;
+#endif
     constexpr float LEARNING_RATE = 2e-3;
     constexpr int WARMUP = 50, RAMP = 500; // the image degradation grows over the first RAMP steps
     struct ADAM: rlt::nn::optimizers::adam::DEFAULT_PARAMETERS_TENSORFLOW<detector::TYPE_POLICY>{
@@ -22,7 +35,11 @@ namespace training{
     };
 }
 using namespace training;
+#ifdef __APPLE__
+using MODEL = metal_training::Model;
+#else
 using MODEL = detector::MODEL<rlt::nn::capability::Gradient<rlt::nn::parameters::Adam>, BATCH>;
+#endif
 using OPTIMIZER = rlt::nn::optimizers::Adam<rlt::nn::optimizers::adam::Specification<detector::TYPE_POLICY, TI, ADAM, true>>;
 using INFERENCE_CPU = detector::MODEL<rlt::nn::capability::Forward<>, 1>;
 using LAYOUT = rlt::racing::Layout<float, config::COURSE::GATES>;
@@ -31,13 +48,24 @@ template <typename ROOMS_TYPE>
 void render_batch(DEVICE_GPU& device, ROOMS_TYPE& rooms, const LAYOUT* layouts, detector::Sample* samples, unsigned* frames, const TI* selection, unsigned seed, float strength){
     for(TI k = 0; k < ROOMS_PER_BATCH; k++){
         auto& renderer = *rooms.renderers[selection[k]];
+#ifdef __APPLE__
+        for(int i = 0; i < (int)CAMERAS; i++){
+            detector::sample_views_at(device, samples, rlt::data(rlt::cameras_open(device, renderer)), rlt::data(rlt::cameras_close(device, renderer)), layouts, rooms.sites[selection[k]], selection[k], CAMERAS, k*CAMERAS, seed, strength, i);
+        }
+        rlt::render(device, renderer);
+        constexpr size_t pixels = CAMERAS*CAMERA::WIDTH*CAMERA::HEIGHT;
+        std::memcpy(frames + k*pixels, rlt::data(rlt::output(device, renderer, rlt::hyperlux::outputs::RGB<>{})), pixels*sizeof(unsigned));
+#else
         detector::sample_views_kernel<<<1, CAMERAS, 0, device.stream>>>(rlt::devices::cuda::TAG<DEVICE_GPU, true>{}, samples, rlt::data(rlt::cameras_open(device, renderer)), rlt::data(rlt::cameras_close(device, renderer)), layouts, rooms.sites[selection[k]], (int)selection[k], (int)CAMERAS, (int)(k*CAMERAS), seed, strength);
         rlt::render_launch(device, renderer);
         cudaMemcpyAsync(frames + k*CAMERAS*CAMERA::WIDTH*CAMERA::HEIGHT, rlt::data(rlt::output(device, renderer, rlt::hyperlux::outputs::RGB<>{})), CAMERAS*CAMERA::WIDTH*CAMERA::HEIGHT*sizeof(unsigned), cudaMemcpyDeviceToDevice, device.stream);
+#endif
     }
 }
 detector::Metrics summarize(const detector::Metrics* device_metrics, std::vector<detector::Metrics>& host){
+#ifndef __APPLE__
     cudaMemcpy(host.data(), device_metrics, host.size()*sizeof(detector::Metrics), cudaMemcpyDeviceToHost);
+#endif
     detector::Metrics sum = {0, 0, 0, 0, 0, 0};
     for(const auto& m: host){
         sum.presence_loss += m.presence_loss;
@@ -61,10 +89,17 @@ int main(int argc, char** argv){
     std::filesystem::create_directories(output_path);
     const auto start = std::chrono::steady_clock::now();
     const auto seconds = [&](){ return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
+#ifdef __APPLE__
+    DEVICE device;
+    auto& device_gpu = device;
+#else
     DEVICE_GPU device_gpu;
     auto& device = device_gpu.rendering;
+#endif
     init(device);
+#ifndef __APPLE__
     init(device_gpu);
+#endif
     device.logger.verbosity = devices::logging::Verbosity::warning;
 
     auto rooms = std::make_unique<racing::scene::Rooms<TI, CAMERAS, ROOMS>>();
@@ -73,10 +108,20 @@ int main(int argc, char** argv){
     racing::scene::malloc(device, *validation_rooms, FIRST_VALIDATION_ROOM, seed + 1);
     std::cout << "rooms ready after " << seconds() << " s" << std::endl;
 
+    std::vector<detector::Metrics> host_metrics(BATCH*detector::ROWS*detector::COLUMNS);
     LAYOUT *layouts, *validation_layouts;
     detector::Sample* samples;
     unsigned* frames;
     detector::Metrics* metrics;
+#ifdef __APPLE__
+    layouts = rooms->layouts.data();
+    validation_layouts = validation_rooms->layouts.data();
+    std::vector<detector::Sample> sample_storage(BATCH);
+    std::vector<unsigned> frame_storage(BATCH*CAMERA::WIDTH*CAMERA::HEIGHT);
+    samples = sample_storage.data();
+    frames = frame_storage.data();
+    metrics = host_metrics.data();
+#else
     cudaMalloc(&layouts, ROOMS*sizeof(LAYOUT));
     cudaMalloc(&validation_layouts, VALIDATION_ROOMS*sizeof(LAYOUT));
     cudaMalloc(&samples, BATCH*sizeof(detector::Sample));
@@ -84,20 +129,26 @@ int main(int argc, char** argv){
     cudaMalloc(&metrics, BATCH*detector::ROWS*detector::COLUMNS*sizeof(detector::Metrics));
     cudaMemcpy(layouts, rooms->layouts.data(), ROOMS*sizeof(LAYOUT), cudaMemcpyHostToDevice);
     cudaMemcpy(validation_layouts, validation_rooms->layouts.data(), VALIDATION_ROOMS*sizeof(LAYOUT), cudaMemcpyHostToDevice);
-    std::vector<detector::Metrics> host_metrics(BATCH*detector::ROWS*detector::COLUMNS);
 
+#endif
     typename DEVICE::SPEC::RANDOM::ENGINE<> rng;
     init(device, rng, seed);
+#ifdef __APPLE__
+    std::vector<detector::RealFrame> pictures;
+#else
     typename DEVICE_GPU::SPEC::RANDOM::ENGINE<> rng_gpu;
     malloc(device_gpu, rng_gpu);
     init(device_gpu, rng_gpu, seed);
+#endif
     INFERENCE_CPU model_cpu;
     malloc(device, model_cpu);
     init_weights(device, model_cpu, rng);
     MODEL model;
-    typename MODEL::template Buffer<true> buffer;
     malloc(device_gpu, model);
+#ifndef __APPLE__
+    typename MODEL::template Buffer<true> buffer;
     malloc(device_gpu, buffer);
+#endif
     detector::RealFrame* real = nullptr;
     int n_real = 0;
     if(argc == 5){
@@ -108,8 +159,14 @@ int main(int argc, char** argv){
         if(n_real == 0 || bytes.size() % sizeof(detector::RealFrame) != 0){
             throw std::runtime_error(std::string("No labelled pictures in ") + argv[4]);
         }
+#ifdef __APPLE__
+        pictures.resize(n_real);
+        real = pictures.data();
+        std::memcpy(real, bytes.data(), bytes.size());
+#else
         cudaMalloc(&real, bytes.size());
         cudaMemcpy(real, bytes.data(), bytes.size(), cudaMemcpyHostToDevice);
+#endif
         std::cout << n_real << " real pictures" << std::endl;
     }
     copy(device, device_gpu, model_cpu, model);
@@ -119,6 +176,20 @@ int main(int argc, char** argv){
     init(device_gpu, optimizer);
     init(device, optimizer_cpu);
     reset_optimizer_state(device_gpu, optimizer, model);
+#ifdef __APPLE__
+    auto training_graph = metal_training::build(model, BATCH, true);
+    auto evaluation_graph = metal_training::build(model, BATCH, false);
+    std::vector<float> input(BATCH*CAMERA::WIDTH*CAMERA::HEIGHT*3);
+    std::vector<float> prediction(BATCH*detector::ROWS*detector::COLUMNS*detector::CLASSES*detector::FIELDS), d_output(prediction.size());
+    const auto degrade = [&](){
+        float* pixels = input.data();
+        dispatch_apply(BATCH*CAMERA::HEIGHT, DISPATCH_APPLY_AUTO, ^(size_t row){
+            for(int x = 0; x < CAMERA::WIDTH; x++){
+                detector::degrade_at(device, frames, samples, pixels, BATCH, x, row % CAMERA::HEIGHT, row/CAMERA::HEIGHT);
+            }
+        });
+    };
+#else
     Tensor<tensor::Specification<detector::T, TI, typename MODEL::INPUT_SHAPE>> input;
     Tensor<tensor::Specification<detector::T, TI, typename MODEL::OUTPUT_SHAPE>> output, d_output;
     malloc(device_gpu, input);
@@ -127,17 +198,28 @@ int main(int argc, char** argv){
     const dim3 image_grid(CAMERA::WIDTH/16, CAMERA::HEIGHT/16, BATCH), image_block(16, 16);
     const dim3 cell_grid((detector::ROWS*detector::COLUMNS + 63)/64, BATCH);
     const devices::cuda::TAG<DEVICE_GPU, true> tag{};
+#endif
     const auto validate = [&](float strength, const char* name){
         int marks = 0, missed = 0, detected = 0, outliers = 0;
         std::vector<float> errors;
         double reported_variance = 0;
+#ifdef OPENRACE_SMOKE
+        constexpr int BATCHES = 1;
+#else
         constexpr int BATCHES = 16;
+#endif
         for(int batch_i = 0; batch_i < BATCHES; batch_i++){
             TI selection[ROOMS_PER_BATCH];
             for(TI k = 0; k < ROOMS_PER_BATCH; k++){
                 selection[k] = (batch_i*ROOMS_PER_BATCH + k) % VALIDATION_ROOMS;
             }
             render_batch(device_gpu, *validation_rooms, validation_layouts, samples, frames, selection, 0x40000000u + batch_i, strength);
+#ifdef __APPLE__
+            degrade();
+            metal_training::forward(*evaluation_graph, input.data(), prediction.data());
+            const auto& host_output = prediction;
+            const auto* host_samples = samples;
+#else
             detector::degrade_kernel<<<image_grid, image_block, 0, device_gpu.stream>>>(tag, frames, samples, data(input), (int)BATCH);
             evaluate(device_gpu, model, input, output, buffer, rng_gpu, Mode<mode::Evaluation<>>{});
             cudaStreamSynchronize(device_gpu.stream);
@@ -145,6 +227,7 @@ int main(int argc, char** argv){
             std::vector<detector::Sample> host_samples(BATCH);
             cudaMemcpy(host_output.data(), data(output), host_output.size()*sizeof(detector::T), cudaMemcpyDeviceToHost);
             cudaMemcpy(host_samples.data(), samples, BATCH*sizeof(detector::Sample), cudaMemcpyDeviceToHost);
+#endif
             std::vector<detector::Detections> all_detections(BATCH);
             for(TI image_i = 0; image_i < BATCH; image_i++){
                 auto& detections = all_detections[image_i];
@@ -180,8 +263,12 @@ int main(int argc, char** argv){
                 }
             }
             if(batch_i == 0){
+#ifdef __APPLE__
+                const auto& host_input = input;
+#else
                 std::vector<detector::T> host_input(BATCH*CAMERA::WIDTH*CAMERA::HEIGHT*3);
                 cudaMemcpy(host_input.data(), data(input), host_input.size()*sizeof(detector::T), cudaMemcpyDeviceToHost);
+#endif
                 constexpr int TILES = 4;
                 std::vector<unsigned char> sheet(TILES*TILES*CAMERA::WIDTH*CAMERA::HEIGHT*3);
                 for(int tile = 0; tile < TILES*TILES; tile++){
@@ -220,6 +307,10 @@ int main(int argc, char** argv){
                 stbi_write_png((output_path + "/validation-" + name + ".png").c_str(), TILES*CAMERA::WIDTH, TILES*CAMERA::HEIGHT, 3, sheet.data(), 0);
             }
         }
+        if(errors.empty() || !marks){
+            std::cout << "validation " << name << " found no matched marks" << std::endl;
+            return;
+        }
         std::sort(errors.begin(), errors.end());
         double squared = 0;
         for(float e: errors){
@@ -240,26 +331,53 @@ int main(int argc, char** argv){
         }
         const float strength = std::min(1.f, 0.3f + 0.7f*step_i/RAMP);
         render_batch(device_gpu, *rooms, layouts, samples, frames, selection, seed*1000003u + step_i, strength);
+#ifdef __APPLE__
+        if(n_real > 0){
+            for(int k = 0; k < (int)REAL; k++){
+                for(int y = 0; y < CAMERA::HEIGHT; y++){
+                    for(int x = 0; x < CAMERA::WIDTH; x++){
+                        detector::real_frames_at(device, real, n_real, frames, samples, BATCH - REAL, REAL, seed*1000003u + step_i, strength, x, y, k);
+                    }
+                }
+            }
+        }
+        degrade();
+#else
         if(n_real > 0){
             detector::real_frames_kernel<<<dim3(CAMERA::WIDTH/16, CAMERA::HEIGHT/16, REAL), image_block, 0, device_gpu.stream>>>(tag, real, n_real, frames, samples, (int)(BATCH - REAL), (int)REAL, seed*1000003u + step_i, strength);
         }
         detector::degrade_kernel<<<image_grid, image_block, 0, device_gpu.stream>>>(tag, frames, samples, data(input), (int)BATCH);
+#endif
         const float progress = (float)step_i/STEPS;
         get_ref(device, optimizer_cpu.parameters, (TI)0).alpha = LEARNING_RATE*std::min(1.f, (step_i + 1.f)/WARMUP)*(0.02f + 0.98f*(1 + std::cos(math::PI<float>*progress))/2);
         copy(device, device_gpu, optimizer_cpu.parameters, optimizer.parameters);
+#ifdef __APPLE__
+        metal_training::forward(*training_graph, input.data(), prediction.data());
+        for(int i = 0; i < (int)BATCH; i++){
+            for(int cell = 0; cell < detector::ROWS*detector::COLUMNS; cell++){
+                detector::loss_at(device, prediction.data(), samples, d_output.data(), metrics, BATCH, cell, i);
+            }
+        }
+        metal_training::backward(*training_graph, input.data(), d_output.data());
+#else
         zero_gradient(device_gpu, model);
         forward(device_gpu, model, input, buffer, rng_gpu, mode);
         auto prediction = rl_tools::output(device_gpu, model);
         detector::loss_kernel<<<cell_grid, 64, 0, device_gpu.stream>>>(tag, data(prediction), samples, data(d_output), metrics, (int)BATCH);
         backward(device_gpu, model, input, d_output, buffer);
+#endif
         step(device_gpu, optimizer, model);
-        if((step_i + 1) % 200 == 0){
+        if((step_i + 1) % 200 == 0 || step_i + 1 == STEPS){
+#ifndef __APPLE__
             cudaStreamSynchronize(device_gpu.stream);
+#endif
             const auto m = summarize(metrics, host_metrics);
             std::cout << "step " << step_i + 1 << " t " << seconds() << " s, presence loss " << m.presence_loss/BATCH << ", offset loss " << m.offset_loss/m.positives << ", recall " << m.hits/m.positives << ", false cells per frame " << m.false_alarms/BATCH << ", pixel rmse " << std::sqrt(m.squared_error/m.positives/2) << std::endl;
         }
     }
+#ifndef __APPLE__
     cudaStreamSynchronize(device_gpu.stream);
+#endif
     copy(device_gpu, device, model, model_cpu);
     save_model(device, model_cpu, "detector", output_path + "/detector.tar");
     const double training_seconds = seconds();

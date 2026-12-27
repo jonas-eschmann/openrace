@@ -29,7 +29,7 @@ namespace rl_tools{
             throw std::runtime_error("Cannot open checkpoint " + path);
         }
         const std::vector<char> bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-        persist::backends::tar::ReaderGroup<persist::backends::tar::ReaderGroupSpecification<TI>> root{"", bytes.data(), bytes.size()};
+        persist::backends::tar::ReaderGroup<persist::backends::tar::ReaderGroupSpecification<TI>> root{"", {bytes.data(), bytes.size()}};
         auto group = get_group(device, root, name.c_str());
         if(!load(device, model, group)){
             throw std::runtime_error("Checkpoint does not match the model: " + path);

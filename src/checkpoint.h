@@ -7,6 +7,9 @@
 #include <rl_tools/nn_models/sequential/persist.h>
 #include "model_file.h"
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 // The preset (src/presets.h) a policy was trained with is part of its file, as the name of the group: "actor" for robust, "actor-NAME" for the others
 namespace preset{
@@ -30,7 +33,15 @@ namespace preset{
         if(wanted == own){
             return;
         }
+#ifdef __APPLE__
+        uint32_t size = 0;
+        _NSGetExecutablePath(nullptr, &size);
+        std::vector<char> path_buffer(size);
+        _NSGetExecutablePath(path_buffer.data(), &size);
+        std::string program = std::filesystem::canonical(path_buffer.data()).string();
+#else
         std::string program = std::filesystem::read_symlink("/proc/self/exe").string();
+#endif
         if(own != "robust"){
             program.resize(program.size() - own.size() - 1);
         }
