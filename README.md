@@ -1,49 +1,81 @@
 # OpenRace
 
 
-## Train
+## Bill of Materials
 
-RLtools is pinned as a submodule: `git submodule update --init external/rl-tools` fetches it. To build against a checkout under development, configure with `-DRL_TOOLS_ROOT=/vm/git/rl-tools`. The Python scripts need numpy, scipy and Pillow, and `visualize_flight.py` also ffmpeg.
+| Name | Price (USD) |
+|---|---:|
+| [NewBeeDrone Hummingbird V4.1](https://newbeedrone.com/products/hummingbird-v4-bnf-whoop-with-smartmax-400mw-vtx-elrs2-4g) (analog, BeeEye camera, ELRS 2.4 GHz) | $104.99 |
+| EDUP EP-AX1672 USB WiFi adapter (MT7921AU) | ~$27 |
+| [RadioMaster Ranger Micro](https://radiomasterrc.com/products/ranger-micro-2-4ghz-elrs-module) (ELRS 2.4 GHz module) | $39.99 |
+| [RunCam pop-up racing gate, 58 cm](https://www.amazon.com/dp/B08F756YT5) | $39.99 |
+| [NewBeeDrone Nitro Nectar NX69 300mAh 1S 80C HV LiPo Battery](https://www.racedayquads.com/products/newbeedrone-nitro-nectar-300mah-1s-80c-hv-lipo-battery-4-pcs-nx69) (4 pcs) | $15.99 |
+| **Total** | **~$228** |
 
-```bash
-CUDACXX=/usr/local/cuda/bin/nvcc cmake -S . -B /vm/data/drone-racing/build -DCMAKE_BUILD_TYPE=Release
-make -C /vm/data/drone-racing/build -j5 train_detector train_policy train_hover fly simulate_link test_simulator test_flight test_hover evaluate_rendered evaluate_photos
-./train.sh /vm/data/drone-racing/build /vm/data/drone-racing/final/1 1
+## Compute
+
+| Compute | Detector Training | Hover Policy Training | Racing Policy Training | Stopping Policy Training |
+|---|---:|---:|---:|---:|
+| MacBook Pro M3 Pro | 10.2 min | xxx | xxx | xxx |
+| 5060 TI 16GB | 10.2 min | xxx | xxx | xxx |
+
+## 1. Setup
+```sh
+git clone https://github.com/jonas-eschmann/openrace.git
+cd openrace
+git submodule update --init external/rl-tools external/BirriaSDR external/kepyur
+```
+### macOS
+```sh
+brew install cmake pkgconf libusb
 ```
 
-This takes 9 minutes on one RTX 5060 Ti, plus the hover policy (2.5 minutes on an RTX 5090). `fly` expects `hover.tar` next to `policy.tar`. The detector only depends on the look of the gates and the camera; the policy only on course, aircraft and error model. A change of one does not require retraining the other.
-
-### Training on Apple silicon
-
-Use CMake 3.24 or newer and an Apple Clang with `__bf16` support. OpenRace uses MPSGraph for the detector, policy and critic networks. During rollouts, critic inference overlaps the parallel CPU flight simulator. During PPO updates, the CPU prepares the next minibatch while Metal differentiates the current one. RLtools applies Adam after each minibatch. The training commands and tar formats are shared with CUDA. The default build includes the flight program and USB video receiver, so install pkg-config and libusb-1.0 and initialize the BirriaSDR and kepyur submodules before configuring.
-
-The detector prepares up to eight rooms in parallel. HyperLux renders on Metal, and a Metal kernel applies camera and video noise. Convolutions use bfloat16 on macOS 14 or newer with Apple GPU family 9 or later and float32 elsewhere. Normalization uses float32. The CPU computes the detector loss.
-
-```bash
-cmake -S . -B build-mac -DCMAKE_BUILD_TYPE=Release
-cmake --build build-mac -j 8
-ctest --test-dir build-mac --output-on-failure
-./train.sh build-mac runs/1 1
+## 2. Build and test
+If you want to use CUDA make sure `nvcc` is on your `PATH` or e.g. set `CUDACXX=/usr/local/cuda/bin/nvcc`
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 8
+ctest --test-dir build --output-on-failure
 ```
 
-Only the detector needs ProcTHOR. Conta downloads missing rooms into its cache on first use. If you already have the shards, set `CONTA_SEARCH_PATH` to the local directory. Compare detector timings with the cache populated.
-
-Run `build-mac/train_policy runs/1 1 --speed 1 --errors 0.5` to train the first race stage from scratch. The default race schedule runs 1,000 iterations. Add `--iterations 100` for a shorter timing run in a separate output directory. This rescales the learning rate schedule. The trainer reports training time before running evaluation and writes progress to `curve.csv`. Both trainers warn when macOS reports serious or critical thermal pressure at a progress check. The build also includes `train_hover`, `train_stop`, `train_policy-measured` and `train_policy-rotor`.
-
-For a short end-to-end check, configure a separate build with `-DOPENRACE_SMOKE=ON` and set `OPENRACE_SCENE` to the path of one local ProcTHOR GLB before running `train.sh`. This runs three updates at the normal batch sizes, shortens evaluation, and uses the same scene for training and validation. Keep these test checkpoints separate from trained models.
-
-### Flight program on Apple silicon
-
-The detector runs on Metal. The following check uses the MT7921AU receiver at 5800 MHz and disables radio output with `-`.
-
-```bash
-cmake -S . -B build-mac -DCMAKE_BUILD_TYPE=Release
-cmake --build build-mac -j 8 --target fly fly-measured receive_video test_video
-./build-mac/test_video
-./build-mac/fly runs/1/policy.tar runs/1/detector.tar survey/layout.txt - 0 runs/look --video 5800
+## 3. Train the detector
+```sh
+SEED=1
+./build/train_detector runs/$SEED $SEED
 ```
 
-Omit `--video 5800` to pipe raw 720×484 RGBX frames on stdin. Check timing and tracking in receive-only mode before using a transmitter. For serial output the radio argument is the transmitter's `/dev/cu.*` path. Autonomous flight requires a GameController-compatible extended gamepad with a right shoulder button. Use `--deadman auto` with one controller or specify its vendor name. For manual input use `--manual auto` with one EdgeTX or OpenTX USB joystick or specify its product name. Check channel order, arming, release and disconnect behavior with props removed as part of bring-up. The macOS hardware paths still need physical verification.
+## 4. Train the policies
+```sh
+./build/train_hover runs/$SEED $SEED
+./build/train_policy runs/$SEED --speed 1 --errors 0.5
+```
+
+## 5. Collect race finish states
+This simulates complete flights and records the aircraft states at the finish line for stop training.
+```sh
+./build/test_race runs/$SEED/policy.tar 300 1 300000 robust runs/$SEED/finishes.bin
+```
+The stress test can return a nonzero exit code when failure thresholds are exceeded. Check that it produced finish states before continuing.
+
+## 6. Train the stop policy
+
+The stop policy is fine-tuned from the hover policy we just trained:
+
+```sh
+./build/train_stop runs/$SEED $SEED runs/$SEED/hover.tar --errors 0.6 --finishes runs/$SEED/finishes.bin
+```
+
+## 7. Evaluate the complete system
+
+```sh
+./build/test_hover runs/$SEED/hover.tar 3000
+./build/test_race runs/$SEED/policy.tar 300 3 500000 robust
+```
+
+## 8. Deploy
+```sh
+./build/fly runs/$SEED/policy.tar runs/$SEED/detector.tar survey/layout.txt - 0 runs/look --video 5800
+```
 
 ### Real pictures for the detector
 

@@ -397,7 +397,7 @@ int main(int argc, char** argv){
             const double reward_mean = reward_sum/DATASET_SPEC::STEPS_TOTAL, crash_rate = crashes/(DATASET_SPEC::STEPS_TOTAL*ENVIRONMENT_SPEC::DT), rmse = std::sqrt(error/N_ENVIRONMENTS);
             curve << iteration + 1 << "," << elapsed << "," << reward_mean << "," << crash_rate << "," << passed/N_ENVIRONMENTS << "," << rmse << std::endl;
             if((iteration + 1) % 100 == 0){
-                std::cout << "iteration " << iteration + 1 << " t " << elapsed << " s, reward " << reward_mean << ", crashes/s " << crash_rate << ", passed " << passed/N_ENVIRONMENTS << ", estimate rmse " << rmse << std::endl;
+                std::cout << "iteration " << iteration + 1 << "/" << iterations << " t " << elapsed << " s, reward " << reward_mean << ", crashes/s " << crash_rate << ", passed " << passed/N_ENVIRONMENTS << ", estimate rmse " << rmse << std::endl;
             }
         }
     }

@@ -381,7 +381,7 @@ int main(int argc, char** argv){
             cudaStreamSynchronize(device_gpu.stream);
 #endif
             const auto m = summarize(metrics, host_metrics);
-            std::cout << "step " << step_i + 1 << " t " << seconds() << " s, presence loss " << m.presence_loss/BATCH << ", offset loss " << m.offset_loss/m.positives << ", recall " << m.hits/m.positives << ", false cells per frame " << m.false_alarms/BATCH << ", pixel rmse " << std::sqrt(m.squared_error/m.positives/2) << std::endl;
+            std::cout << "step " << step_i + 1 << "/" << STEPS << " t " << seconds() << " s, presence loss " << m.presence_loss/BATCH << ", offset loss " << m.offset_loss/m.positives << ", recall " << m.hits/m.positives << ", false cells per frame " << m.false_alarms/BATCH << ", pixel rmse " << std::sqrt(m.squared_error/m.positives/2) << std::endl;
         }
     }
 #ifndef __APPLE__
