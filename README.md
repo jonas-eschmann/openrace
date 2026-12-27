@@ -70,6 +70,23 @@ cmake --build build-mac -j 8 --target fly fly-measured receive_video test_video
 
 Omit `--video 5800` to pipe raw 720×484 RGBX frames on stdin. Check timing and tracking in receive-only mode before using a transmitter. For serial output the radio argument is the transmitter's `/dev/cu.*` path. Autonomous flight requires a GameController-compatible extended gamepad with a right shoulder button. Use `--deadman auto` with one controller or specify its vendor name. For manual input use `--manual auto` with one EdgeTX or OpenTX USB joystick or specify its product name. Check channel order, arming, release and disconnect behavior with props removed as part of bring-up. The macOS hardware paths still need physical verification.
 
+### Real pictures for the detector
+
+`train.sh` trains the detector on rendered pictures only. That is enough to recognise the gates from a distance, but in our room it missed about half of the marks closer than 40 cm and took furniture for marks. 1100 real frames made the first crossings possible, 3300 are what the later detectors were trained with.
+
+1. **Record.** Survey the gates and calibrate the camera first (Bring-up, steps 3 and 4): the labels are only as good as these. Then carry the aircraft around and through the box by hand for a minute or two, near and far, tilted, from both sides of every gate, with the lighting you fly in. `onboard.rgb` holds the pictures, 320 x 240 RGB without a header:
+   ```bash
+   $B/build/fly $F/policy.tar $F/detector.tar survey/layout.txt - 0 $B/scan/1 --video 5800
+   ```
+   Later add flights: only they have the motion blur of racing. Keep a few flights out of the training to test with.
+2. **Find the camera poses.** For the recording by hand, take about every fifth picture, reconstruct them with COLMAP, and align the result with the surveyed gates. For flights, the estimate in `updates.csv` will do (`frame` is the picture it belongs to, -1 if it was not recorded); leave out pictures where few marks were matched or the estimate jumps.
+3. **Label.** Nobody has to click on marks: `project_marks` in `src/detector_kernels.h` computes from a pose and the layout where the 32 marks are in the picture and which are visible. Draw some of them over the pictures; they should sit on the gates within a few pixels. Write one `RealFrame` (same file) after the other into a binary file: the pixels as RGBA, then the marks. There is no script for steps 2 and 3 in this repository yet.
+4. **Train** on both kinds of pictures, starting from the rendered-only detector:
+   ```bash
+   $B/build/train_detector $F/real 1 $F/detector.tar pictures.bin
+   ```
+   On flights it had not seen, this raised the share of marks found from 70-80 % to 89-92 %, and lowered the false ones from about one per picture to 0.1.
+
 ## Check without hardware
 
 ```bash
