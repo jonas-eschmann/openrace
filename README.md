@@ -17,7 +17,8 @@
 | Compute | Detector Training | Hover Policy Training | Racing Policy Training | Stopping Policy Training |
 |---|---:|---:|---:|---:|
 | MacBook Pro M3 Pro | 10.2 min | xxx | xxx | xxx |
-| 5060 TI 16GB | 10.2 min | xxx | xxx | xxx |
+| Mac Studio M5 Ultra | 2.7 min | xxx | xxx | xxx |
+| 5060 TI 16GB | xxx | xxx | xxx | xxx |
 
 ## 1. Setup
 ```sh
