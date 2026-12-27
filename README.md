@@ -15,17 +15,20 @@ This takes 9 minutes on one RTX 5060 Ti, plus the hover policy (2.5 minutes on a
 
 ### Training on Apple silicon
 
-Use CMake 3.24 or newer and an Apple Clang with `__bf16` support. The macOS build selects HyperLux Metal for rendering and MPSGraph for detector and PPO forward and backward passes. Rollout inference uses Accelerate. The CPU runs the parallel flight simulator, image augmentation, losses and Adam updates. The detector uses float32 arithmetic with bfloat16 checkpoint weights. The training commands and tar formats are shared with CUDA. The default build includes the flight program and USB video receiver, so install pkg-config and libusb-1.0 and initialize the BirriaSDR and kepyur submodules before configuring.
+Use CMake 3.24 or newer and an Apple Clang with `__bf16` support. OpenRace uses MPSGraph for the detector, policy and critic networks. During rollouts, critic inference overlaps the parallel CPU flight simulator. During PPO updates, the CPU prepares the next minibatch while Metal differentiates the current one. RLtools applies Adam after each minibatch. The training commands and tar formats are shared with CUDA. The default build includes the flight program and USB video receiver, so install pkg-config and libusb-1.0 and initialize the BirriaSDR and kepyur submodules before configuring.
+
+The detector prepares up to eight rooms in parallel. HyperLux renders on Metal, and a Metal kernel applies camera and video noise. Convolutions use bfloat16 on macOS 14 or newer with Apple GPU family 9 or later and float32 elsewhere. Normalization uses float32. The CPU computes the detector loss.
 
 ```bash
 cmake -S . -B build-mac -DCMAKE_BUILD_TYPE=Release
 cmake --build build-mac -j 8
 ctest --test-dir build-mac --output-on-failure
-export CONTA_SEARCH_PATH=/path/to/conta-shards/procthor
 ./train.sh build-mac runs/1 1
 ```
 
-Only the detector needs ProcTHOR. Run `build-mac/train_policy runs/1 1 --speed 1 --errors 0.5` to train just the race policy. The build also includes `train_hover`, `train_stop` and `train_policy-measured`.
+Only the detector needs ProcTHOR. Conta downloads missing rooms into its cache on first use. If you already have the shards, set `CONTA_SEARCH_PATH` to the local directory. Compare detector timings with the cache populated.
+
+Run `build-mac/train_policy runs/1 1 --speed 1 --errors 0.5` to train the first race stage from scratch. The default race schedule runs 1,000 iterations. Add `--iterations 100` for a shorter timing run in a separate output directory. This rescales the learning rate schedule. The trainer reports training time before running evaluation and writes progress to `curve.csv`. Both trainers warn when macOS reports serious or critical thermal pressure at a progress check. The build also includes `train_hover`, `train_stop`, `train_policy-measured` and `train_policy-rotor`.
 
 For a short end-to-end check, configure a separate build with `-DOPENRACE_SMOKE=ON` and set `OPENRACE_SCENE` to the path of one local ProcTHOR GLB before running `train.sh`. This runs three updates at the normal batch sizes, shortens evaluation, and uses the same scene for training and validation. Keep these test checkpoints separate from trained models.
 

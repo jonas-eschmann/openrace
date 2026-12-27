@@ -45,22 +45,36 @@ using INFERENCE_CPU = detector::MODEL<rlt::nn::capability::Forward<>, 1>;
 using LAYOUT = rlt::racing::Layout<float, config::COURSE::GATES>;
 
 template <typename ROOMS_TYPE>
-void render_batch(DEVICE_GPU& device, ROOMS_TYPE& rooms, const LAYOUT* layouts, detector::Sample* samples, unsigned* frames, const TI* selection, unsigned seed, float strength){
-    for(TI k = 0; k < ROOMS_PER_BATCH; k++){
+void render_batch(DEVICE_GPU& device, ROOMS_TYPE& rooms, const LAYOUT* layouts, detector::Sample* samples, unsigned* frames, const TI* selection, unsigned seed, float strength, TI groups = ROOMS_PER_BATCH){
+#ifdef __APPLE__
+    TI first = 0;
+    const auto finish = [&](TI end){
+        constexpr size_t pixels = CAMERAS*CAMERA::WIDTH*CAMERA::HEIGHT;
+        for(; first < end; first++){
+            auto& renderer = *rooms.renderers[selection[first]];
+            rlt::render_sync(device, renderer);
+            std::memcpy(frames + first*pixels, rlt::data(rlt::output(device, renderer, rlt::hyperlux::outputs::RGB<>{})), pixels*sizeof(unsigned));
+        }
+    };
+#endif
+    for(TI k = 0; k < groups; k++){
         auto& renderer = *rooms.renderers[selection[k]];
 #ifdef __APPLE__
+        // Each room owns one set of camera and output buffers. Finish pending renders before reusing a room.
+        if(std::find(selection + first, selection + k, selection[k]) != selection + k) finish(k);
         for(int i = 0; i < (int)CAMERAS; i++){
             detector::sample_views_at(device, samples, rlt::data(rlt::cameras_open(device, renderer)), rlt::data(rlt::cameras_close(device, renderer)), layouts, rooms.sites[selection[k]], selection[k], CAMERAS, k*CAMERAS, seed, strength, i);
         }
-        rlt::render(device, renderer);
-        constexpr size_t pixels = CAMERAS*CAMERA::WIDTH*CAMERA::HEIGHT;
-        std::memcpy(frames + k*pixels, rlt::data(rlt::output(device, renderer, rlt::hyperlux::outputs::RGB<>{})), pixels*sizeof(unsigned));
+        rlt::render_launch(device, renderer);
 #else
         detector::sample_views_kernel<<<1, CAMERAS, 0, device.stream>>>(rlt::devices::cuda::TAG<DEVICE_GPU, true>{}, samples, rlt::data(rlt::cameras_open(device, renderer)), rlt::data(rlt::cameras_close(device, renderer)), layouts, rooms.sites[selection[k]], (int)selection[k], (int)CAMERAS, (int)(k*CAMERAS), seed, strength);
         rlt::render_launch(device, renderer);
         cudaMemcpyAsync(frames + k*CAMERAS*CAMERA::WIDTH*CAMERA::HEIGHT, rlt::data(rlt::output(device, renderer, rlt::hyperlux::outputs::RGB<>{})), CAMERAS*CAMERA::WIDTH*CAMERA::HEIGHT*sizeof(unsigned), cudaMemcpyDeviceToDevice, device.stream);
 #endif
     }
+#ifdef __APPLE__
+    finish(groups);
+#endif
 }
 detector::Metrics summarize(const detector::Metrics* device_metrics, std::vector<detector::Metrics>& host){
 #ifndef __APPLE__
@@ -322,7 +336,8 @@ int main(int argc, char** argv){
             room = order() % ROOMS;
         }
         const float strength = std::min(1.f, 0.3f + 0.7f*step_i/RAMP);
-        render_batch(device_gpu, *rooms, layouts, samples, frames, selection, seed*1000003u + step_i, strength);
+        const TI synthetic = n_real > 0 ? BATCH - REAL : BATCH;
+        render_batch(device_gpu, *rooms, layouts, samples, frames, selection, seed*1000003u + step_i, strength, (synthetic + CAMERAS - 1)/CAMERAS);
 #ifdef __APPLE__
         if(n_real > 0){
             dispatch_apply(REAL*CAMERA::HEIGHT, DISPATCH_APPLY_AUTO, ^(size_t row){
@@ -360,7 +375,9 @@ int main(int argc, char** argv){
 #endif
         step(device_gpu, optimizer, model);
         if((step_i + 1) % 200 == 0 || step_i + 1 == STEPS){
-#ifndef __APPLE__
+#ifdef __APPLE__
+            metal_training::report_thermal_pressure();
+#else
             cudaStreamSynchronize(device_gpu.stream);
 #endif
             const auto m = summarize(metrics, host_metrics);
