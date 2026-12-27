@@ -18,7 +18,8 @@
 |---|---:|---:|---:|---:|
 | MacBook Pro M3 Pro | 10.2 min | xxx | xxx | xxx |
 | Mac Studio M5 Ultra | 2.7 min | xxx | xxx | xxx |
-| 5060 TI 16GB | xxx | xxx | xxx | xxx |
+| RTX 5060 TI 16GB | 2.3 min | xxx | xxx | xxx |
+| RTX 5090 | 0.9 min | xxx | xxx | xxx |
 
 ## 1. Setup
 ```sh
@@ -48,7 +49,7 @@ SEED=1
 ## 4. Train the policies
 ```sh
 ./build/train_hover runs/$SEED $SEED
-./build/train_policy runs/$SEED --speed 1 --errors 0.5
+./build/train_policy runs/$SEED $SEED --speed 1 --errors 0.5
 ```
 
 ## 5. Collect race finish states
