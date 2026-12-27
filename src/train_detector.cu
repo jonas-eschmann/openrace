@@ -117,9 +117,7 @@ int main(int argc, char** argv){
     layouts = rooms->layouts.data();
     validation_layouts = validation_rooms->layouts.data();
     std::vector<detector::Sample> sample_storage(BATCH);
-    std::vector<unsigned> frame_storage(BATCH*CAMERA::WIDTH*CAMERA::HEIGHT);
     samples = sample_storage.data();
-    frames = frame_storage.data();
     metrics = host_metrics.data();
 #else
     cudaMalloc(&layouts, ROOMS*sizeof(LAYOUT));
@@ -179,16 +177,8 @@ int main(int argc, char** argv){
 #ifdef __APPLE__
     auto training_graph = metal_training::build(model, BATCH, true);
     auto evaluation_graph = metal_training::build(model, BATCH, false);
-    std::vector<float> input(BATCH*CAMERA::WIDTH*CAMERA::HEIGHT*3);
+    frames = metal_training::frames(*training_graph);
     std::vector<float> prediction(BATCH*detector::ROWS*detector::COLUMNS*detector::CLASSES*detector::FIELDS), d_output(prediction.size());
-    const auto degrade = [&](){
-        float* pixels = input.data();
-        dispatch_apply(BATCH*CAMERA::HEIGHT, DISPATCH_APPLY_AUTO, ^(size_t row){
-            for(int x = 0; x < CAMERA::WIDTH; x++){
-                detector::degrade_at(device, frames, samples, pixels, BATCH, x, row % CAMERA::HEIGHT, row/CAMERA::HEIGHT);
-            }
-        });
-    };
 #else
     Tensor<tensor::Specification<detector::T, TI, typename MODEL::INPUT_SHAPE>> input;
     Tensor<tensor::Specification<detector::T, TI, typename MODEL::OUTPUT_SHAPE>> output, d_output;
@@ -200,6 +190,9 @@ int main(int argc, char** argv){
     const devices::cuda::TAG<DEVICE_GPU, true> tag{};
 #endif
     const auto validate = [&](float strength, const char* name){
+#ifdef __APPLE__
+        auto* frames = metal_training::frames(*evaluation_graph);
+#endif
         int marks = 0, missed = 0, detected = 0, outliers = 0;
         std::vector<float> errors;
         double reported_variance = 0;
@@ -215,8 +208,8 @@ int main(int argc, char** argv){
             }
             render_batch(device_gpu, *validation_rooms, validation_layouts, samples, frames, selection, 0x40000000u + batch_i, strength);
 #ifdef __APPLE__
-            degrade();
-            metal_training::forward(*evaluation_graph, input.data(), prediction.data());
+            const float* host_input = metal_training::degrade(*evaluation_graph, samples);
+            metal_training::forward(*evaluation_graph, host_input, prediction.data());
             const auto& host_output = prediction;
             const auto* host_samples = samples;
 #else
@@ -263,11 +256,10 @@ int main(int argc, char** argv){
                 }
             }
             if(batch_i == 0){
-#ifdef __APPLE__
-                const auto& host_input = input;
-#else
-                std::vector<detector::T> host_input(BATCH*CAMERA::WIDTH*CAMERA::HEIGHT*3);
-                cudaMemcpy(host_input.data(), data(input), host_input.size()*sizeof(detector::T), cudaMemcpyDeviceToHost);
+#ifndef __APPLE__
+                std::vector<detector::T> pixels(BATCH*CAMERA::WIDTH*CAMERA::HEIGHT*3);
+                cudaMemcpy(pixels.data(), data(input), pixels.size()*sizeof(detector::T), cudaMemcpyDeviceToHost);
+                const auto* host_input = pixels.data();
 #endif
                 constexpr int TILES = 4;
                 std::vector<unsigned char> sheet(TILES*TILES*CAMERA::WIDTH*CAMERA::HEIGHT*3);
@@ -283,7 +275,7 @@ int main(int argc, char** argv){
                     };
                     for(int y = 0; y < CAMERA::HEIGHT; y++){
                         for(int x = 0; x < CAMERA::WIDTH; x++){
-                            const auto* p = host_input.data() + (((size_t)image_i*CAMERA::HEIGHT + y)*CAMERA::WIDTH + x)*3;
+                            const auto* p = host_input + (((size_t)image_i*CAMERA::HEIGHT + y)*CAMERA::WIDTH + x)*3;
                             plot(x, y, 255*((float)p[0]/4 + 0.45f), 255*((float)p[1]/4 + 0.45f), 255*((float)p[2]/4 + 0.45f));
                         }
                     }
@@ -333,15 +325,13 @@ int main(int argc, char** argv){
         render_batch(device_gpu, *rooms, layouts, samples, frames, selection, seed*1000003u + step_i, strength);
 #ifdef __APPLE__
         if(n_real > 0){
-            for(int k = 0; k < (int)REAL; k++){
-                for(int y = 0; y < CAMERA::HEIGHT; y++){
-                    for(int x = 0; x < CAMERA::WIDTH; x++){
-                        detector::real_frames_at(device, real, n_real, frames, samples, BATCH - REAL, REAL, seed*1000003u + step_i, strength, x, y, k);
-                    }
+            dispatch_apply(REAL*CAMERA::HEIGHT, DISPATCH_APPLY_AUTO, ^(size_t row){
+                for(int x = 0; x < CAMERA::WIDTH; x++){
+                    detector::real_frames_at(device, real, n_real, frames, samples, BATCH - REAL, REAL, seed*1000003u + step_i, strength, x, row % CAMERA::HEIGHT, row/CAMERA::HEIGHT);
                 }
-            }
+            });
         }
-        degrade();
+        const float* input = metal_training::degrade(*training_graph, samples);
 #else
         if(n_real > 0){
             detector::real_frames_kernel<<<dim3(CAMERA::WIDTH/16, CAMERA::HEIGHT/16, REAL), image_block, 0, device_gpu.stream>>>(tag, real, n_real, frames, samples, (int)(BATCH - REAL), (int)REAL, seed*1000003u + step_i, strength);
@@ -352,13 +342,15 @@ int main(int argc, char** argv){
         get_ref(device, optimizer_cpu.parameters, (TI)0).alpha = LEARNING_RATE*std::min(1.f, (step_i + 1.f)/WARMUP)*(0.02f + 0.98f*(1 + std::cos(math::PI<float>*progress))/2);
         copy(device, device_gpu, optimizer_cpu.parameters, optimizer.parameters);
 #ifdef __APPLE__
-        metal_training::forward(*training_graph, input.data(), prediction.data());
-        for(int i = 0; i < (int)BATCH; i++){
+        metal_training::forward(*training_graph, input, prediction.data());
+        auto* gradient = d_output.data();
+        auto* logits = prediction.data();
+        dispatch_apply(BATCH, DISPATCH_APPLY_AUTO, ^(size_t i){
             for(int cell = 0; cell < detector::ROWS*detector::COLUMNS; cell++){
-                detector::loss_at(device, prediction.data(), samples, d_output.data(), metrics, BATCH, cell, i);
+                detector::loss_at(device, logits, samples, gradient, metrics, BATCH, cell, i);
             }
-        }
-        metal_training::backward(*training_graph, input.data(), d_output.data());
+        });
+        metal_training::backward(*training_graph, d_output.data());
 #else
         zero_gradient(device_gpu, model);
         forward(device_gpu, model, input, buffer, rng_gpu, mode);

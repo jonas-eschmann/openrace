@@ -33,6 +33,9 @@
 #include <rl_tools/rl/algorithms/ppo/operations_generic.h>
 #include "training_config.h"
 #include "checkpoint.h"
+#ifdef __APPLE__
+#include "metal_ppo.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -277,8 +280,12 @@ int main(int argc, char** argv){
     malloc(device_gpu, rng_gpu);
     init(device_gpu, rng_gpu, seed);
     if(!finishes.empty()){
+#ifdef __APPLE__
+        finishes_gpu = finishes.data();
+#else
         cudaMalloc(&finishes_gpu, finishes.size()*sizeof(TRAINED::State));
         cudaMemcpy(finishes_gpu, finishes.data(), finishes.size()*sizeof(TRAINED::State), cudaMemcpyHostToDevice);
+#endif
     }
     BATCH environment;
     malloc(device_gpu, environment);
@@ -301,7 +308,12 @@ int main(int argc, char** argv){
     init(device_gpu, critic_optimizer);
     reset_optimizer_state(device_gpu, actor_optimizer, ppo.actor);
     reset_optimizer_state(device_gpu, critic_optimizer, ppo.critic);
+#ifdef __APPLE__
+    auto ppo_buffers = metal_training::build_ppo(ppo);
+#else
     PPO_BUFFERS ppo_buffers;
+    malloc(device_gpu, ppo_buffers);
+#endif
     typename ACTOR_TYPE::template Buffer<true> actor_buffers;
     typename CRITIC_TYPE::template Buffer<true> critic_buffers;
     on_policy_runner::ValueState<CRITIC_TYPE, DATASET_SPEC> value_state;
@@ -309,7 +321,6 @@ int main(int argc, char** argv){
     DATASET dataset, host_dataset;
     RUNNER runner;
     RUNNER_BUFFER runner_buffer;
-    malloc(device_gpu, ppo_buffers);
     malloc(device_gpu, actor_buffers);
     malloc(device_gpu, critic_buffers);
     malloc(device_gpu, value_state);
@@ -337,7 +348,11 @@ int main(int argc, char** argv){
         copy(device, device_gpu, actor_optimizer_cpu.parameters, actor_optimizer.parameters);
         collect(device_gpu, dataset, runner, runner_buffer, environment, ppo.actor, actor_buffers, ppo.critic, value_state, value_buffer, rng_gpu, typename PPO_SPEC::COLLECTION_MODE{});
         estimate_generalized_advantages(device_gpu, dataset, dataset.bootstrap_values, PPO_PARAMETERS{});
+#ifdef __APPLE__
+        metal_training::train(device_gpu, ppo, dataset, actor_optimizer, critic_optimizer, ppo_buffers);
+#else
         train(device_gpu, ppo, dataset, actor_optimizer, critic_optimizer, ppo_buffers, actor_buffers, critic_buffers, rng_gpu);
+#endif
         if((iteration + 1) % 50 == 0 || iteration + 1 == ITERATIONS){
             copy(device_gpu, device, dataset.scalar_data, host_dataset.scalar_data);
             copy(device_gpu, device, runner.states, host_states);

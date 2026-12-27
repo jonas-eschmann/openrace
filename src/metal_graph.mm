@@ -2,6 +2,8 @@
 #import <MetalPerformanceShadersGraph/MetalPerformanceShadersGraph.h>
 #include <functional>
 
+extern "C" const char openrace_degradation[];
+
 namespace metal_training{
     using namespace rl_tools::racing::detector;
     using Node = MPSGraphTensor*;
@@ -15,39 +17,40 @@ namespace metal_training{
     struct Graph{
         MPSGraph* graph = [MPSGraph new];
         id<MTLCommandQueue> queue = [MTLCreateSystemDefaultDevice() newCommandQueue];
-        MPSGraphDevice* device;
+        Feeds feeds = [NSMutableDictionary dictionary], backward_feeds;
+        Feeds predictions = [NSMutableDictionary dictionary], gradients = [NSMutableDictionary dictionary];
         NSMutableArray<MPSGraphTensor*>* parameters = [NSMutableArray array];
         NSMutableArray<MPSGraphTensor*>* targets = [NSMutableArray array];
-        std::vector<std::function<void(Feeds)>> inputs;
+        std::vector<std::function<void()>> inputs;
         std::vector<std::function<void(const float*)>> outputs;
+        std::vector<const float*> gradient_data;
         Node image, prediction, derivative;
+        float *image_data, *prediction_data, *derivative_data;
+        id<MTLBuffer> image_buffer, frame_buffer, settings;
+        id<MTLComputePipelineState> augmentation;
         const bool training;
 
         explicit Graph(bool train): training(train){
             if(!queue) throw std::runtime_error("Metal device unavailable");
-            device = [MPSGraphDevice deviceWithMTLDevice:queue.device];
         }
 
         Node placeholder(MPSShape* shape){
             return [graph placeholderWithShape:shape dataType:MPSDataTypeFloat32 name:nil];
         }
-        void feed(Feeds feeds, Node node, const float* values, size_t count){
-            NSData* bytes = [NSData dataWithBytes:values length:count*sizeof(float)];
-            feeds[node] = [[MPSGraphTensorData alloc] initWithDevice:device data:bytes shape:node.shape dataType:MPSDataTypeFloat32];
+        // Tensor data retains its shared buffer. Reuse the bindings for every minibatch.
+        float* bind(Feeds tensors, Node node){
+            id<MTLBuffer> buffer = [queue.device newBufferWithLength:elements(node)*sizeof(float) options:MTLResourceStorageModeShared];
+            if(!buffer) throw std::runtime_error("Metal buffer allocation failed");
+            if(node == image) image_buffer = buffer;
+            tensors[node] = [[MPSGraphTensorData alloc] initWithMTLBuffer:buffer shape:node.shape dataType:MPSDataTypeFloat32];
+            return static_cast<float*>(buffer.contents);
         }
         template<typename Tensor>
         Node input(Tensor& tensor, MPSShape* shape){
             Node node = placeholder(shape);
-            inputs.emplace_back([this, node, &tensor](Feeds feeds){
-                const auto* values = rl_tools::data(tensor);
-                constexpr size_t count = Tensor::SPEC::SIZE;
-                if constexpr(std::is_same_v<typename Tensor::T, float>){
-                    feed(feeds, node, values, count);
-                }
-                else{
-                    std::vector<float> copy(values, values + count);
-                    feed(feeds, node, copy.data(), count);
-                }
+            float* dst = bind(feeds, node);
+            inputs.emplace_back([dst, &tensor](){
+                std::copy_n(rl_tools::data(tensor), Tensor::SPEC::SIZE, dst);
             });
             return node;
         }
@@ -110,11 +113,14 @@ namespace metal_training{
         Graph(Model& model, int batch, bool train): Graph(train){
             image = placeholder(@[@(batch), @(CAMERA::HEIGHT), @(CAMERA::WIDTH), @3]);
             prediction = network(model, std::make_index_sequence<Model::SPEC::NUM_LAYERS>{});
-            if(training) differentiate(@[@0,@1,@2,@3]);
+            prepare(@[@0,@1,@2,@3]);
         }
-        Graph(size_t batch, const Dense (&layers)[3]): Graph(true){
+        Graph(size_t batch, const Dense (&layers)[3]): Graph(layers[0].weight_gradient != nullptr){
             image = placeholder(@[@(batch), @(layers[0].inputs)]);
-            Node x = image;
+            prediction = mlp(image, layers);
+            prepare(@[@0,@1]);
+        }
+        Node mlp(Node x, const Dense (&layers)[3]){
             for(const auto& layer: layers){
                 Node weights = dense_parameter(layer.weights, layer.weight_gradient, @[@(layer.outputs), @(layer.inputs)]);
                 Node bias = dense_parameter(layer.biases, layer.bias_gradient, @[@(layer.outputs)]);
@@ -123,27 +129,81 @@ namespace metal_training{
                 x = [graph additionWithPrimaryTensor:x secondaryTensor:bias name:nil];
                 if(&layer != &layers[2]) x = [graph reLUWithTensor:x name:nil];
             }
-            prediction = x;
-            differentiate(@[@0,@1]);
+            return x;
         }
-        Node dense_parameter(float* values, float* gradient, MPSShape* shape){
+        Node dense_parameter(const float* values, float* gradient, MPSShape* shape){
             Node node = placeholder(shape);
             [parameters addObject:node];
             size_t count = elements(node);
-            inputs.emplace_back([this, node, values, count](Feeds feeds){ feed(feeds, node, values, count); });
+            float* dst = bind(feeds, node);
+            inputs.emplace_back([dst, values, count](){ std::copy_n(values, count, dst); });
             outputs.emplace_back([gradient, count](const float* data){ std::copy_n(data, count, gradient); });
             return node;
         }
         // Differentiate the dot product with the upstream gradient supplied by RLtools.
-        void differentiate(MPSShape* axes){
+        void prepare(MPSShape* axes){
+            image_data = bind(feeds, image);
+            prediction_data = bind(predictions, prediction);
+            if(!training) return;
+            backward_feeds = [feeds mutableCopy];
             derivative = placeholder(prediction.shape);
+            derivative_data = bind(backward_feeds, derivative);
             Node product = [graph multiplicationWithPrimaryTensor:prediction secondaryTensor:derivative name:nil];
             Node loss = [graph reductionSumWithTensor:product axes:axes name:nil];
-            auto gradients = [graph gradientForPrimaryTensor:loss withTensors:parameters name:nil];
-            for(Node p in parameters) [targets addObject:gradients[p]];
+            differentiate(loss);
+        }
+        void differentiate(Node loss){
+            auto derivatives = [graph gradientForPrimaryTensor:loss withTensors:parameters name:nil];
+            for(Node p in parameters) [targets addObject:derivatives[p]];
+            for(Node target in targets) gradient_data.push_back(bind(gradients, target));
             outputs.insert(outputs.begin(), statistics.begin(), statistics.end());
         }
     };
+    PPOBatch build_ppo(size_t batch, const Dense (&actor)[3], const Dense (&critic)[3], float* log_std, float* d_log_std, float clip, float entropy){
+        @autoreleasepool{
+            PPOBatch data;
+            data.graph = std::make_shared<Graph>(true);
+            auto& g = *data.graph;
+            auto graph = g.graph;
+            const auto input = [&](float*& dst, size_t cols){
+                Node x = g.placeholder(@[@(batch), @(cols)]);
+                dst = g.bind(g.feeds, x);
+                return x;
+            };
+            const auto scalar = [&](float v){ return [graph constantWithScalar:v dataType:MPSDataTypeFloat32]; };
+            const auto add = [&](Node a, Node b){ return [graph additionWithPrimaryTensor:a secondaryTensor:b name:nil]; };
+            const auto sub = [&](Node a, Node b){ return [graph subtractionWithPrimaryTensor:a secondaryTensor:b name:nil]; };
+            const auto mul = [&](Node a, Node b){ return [graph multiplicationWithPrimaryTensor:a secondaryTensor:b name:nil]; };
+            const auto sq = [&](Node x){ return [graph squareWithTensor:x name:nil]; };
+            const auto sum = [&](Node x){ return [graph reductionSumWithTensor:x axes:@[@0, @1] name:nil]; };
+            const size_t actions = actor[2].outputs;
+            Node mean = g.mlp(input(data.observations, actor[0].inputs), actor);
+            Node value = g.mlp(input(data.privileged, critic[0].inputs), critic);
+            Node log_sigma = g.dense_parameter(log_std, d_log_std, @[@1, @(actions)]);
+            Node sigma = [graph exponentWithTensor:log_sigma name:nil];
+            Node z = [graph divisionWithPrimaryTensor:sub(input(data.actions, actions), mean) secondaryTensor:sigma name:nil];
+            Node log_prob = sub(sub(scalar(-0.5f*std::log(2.f*M_PI)), log_sigma), mul(scalar(0.5f), sq(z)));
+            Node joint = [graph reductionSumWithTensor:log_prob axes:@[@1] name:nil];
+            Node ratio = [graph exponentWithTensor:sub(joint, input(data.log_probs, 1)) name:nil];
+            Node a = input(data.advantages, 1);
+            // min(ratio * A, clamp(ratio, 1-e, 1+e) * A) for either sign of A.
+            Node bound = add(a, mul(scalar(clip), [graph absoluteWithTensor:a name:nil]));
+            Node surrogate = [graph minimumWithPrimaryTensor:mul(ratio, a) secondaryTensor:bound name:nil];
+            Node error = sub(value, input(data.targets, 1));
+            Node objective = sub(mul(scalar(0.5f), sq(error)), surrogate);
+            Node loss = sub(mul(scalar(1.f/batch), sum(objective)), mul(scalar(entropy), sum(log_sigma)));
+            g.differentiate(loss);
+            return data;
+        }
+    }
+    void gradients(PPOBatch& batch){
+        @autoreleasepool{
+            auto& g = *batch.graph;
+            for(auto& input: g.inputs) input();
+            [g.graph runWithMTLCommandQueue:g.queue feeds:g.feeds targetOperations:nil resultsDictionary:g.gradients];
+            for(size_t i = 0; i < g.outputs.size(); i++) g.outputs[i](g.gradient_data[i]);
+        }
+    }
     std::shared_ptr<Graph> build(size_t batch, const Dense (&layers)[3]){
         @autoreleasepool{
             return std::make_shared<Graph>(batch, layers);
@@ -154,33 +214,55 @@ namespace metal_training{
             return std::make_shared<Graph>(model, batch, training);
         }
     }
-    // Backpropagation recomputes the forward pass. Only this second pass updates running statistics.
-    static void execute(Graph& g, const float* values, float* predictions, const float* output_gradient){
+    unsigned* frames(Graph& g){
         @autoreleasepool{
-            Feeds feeds = [NSMutableDictionary dictionary];
-            g.feed(feeds, g.image, values, elements(g.image));
-            for(auto& input: g.inputs) input(feeds);
-            if(output_gradient) g.feed(feeds, g.derivative, output_gradient, elements(g.derivative));
-            auto targets = output_gradient ? g.targets : @[g.prediction];
-            auto results = [g.graph runWithMTLCommandQueue:g.queue feeds:feeds targetTensors:targets targetOperations:nil];
-            if(!results) throw std::runtime_error("MPSGraph execution failed");
-            if(!output_gradient){
-                [results[g.prediction].mpsndarray readBytes:predictions strideBytes:nil];
-                return;
+            if(!g.frame_buffer){
+                const size_t batch = g.image.shape[0].unsignedIntegerValue;
+                g.frame_buffer = [g.queue.device newBufferWithLength:batch*CAMERA::WIDTH*CAMERA::HEIGHT*sizeof(unsigned) options:MTLResourceStorageModeShared];
+                g.settings = [g.queue.device newBufferWithLength:batch*sizeof(Degradation) options:MTLResourceStorageModeShared];
+                if(!g.frame_buffer || !g.settings) throw std::runtime_error("Metal frame allocation failed");
+                NSError* error = nil;
+                auto library = [g.queue.device newLibraryWithSource:[NSString stringWithUTF8String:openrace_degradation] options:nil error:&error];
+                if(!library) throw std::runtime_error(error.localizedDescription.UTF8String);
+                g.augmentation = [g.queue.device newComputePipelineStateWithFunction:[library newFunctionWithName:@"degrade"] error:&error];
+                if(!g.augmentation) throw std::runtime_error(error.localizedDescription.UTF8String);
             }
-            std::vector<float> buffer;
-            for(size_t i = 0; i < targets.count; i++){
-                Node target = targets[i];
-                buffer.resize(elements(target));
-                [results[target].mpsndarray readBytes:buffer.data() strideBytes:nil];
-                g.outputs[i](buffer.data());
-            }
+            return static_cast<unsigned*>(g.frame_buffer.contents);
         }
     }
-    void forward(Graph& graph, const float* inputs, float* predictions){
-        execute(graph, inputs, predictions, nullptr);
+    const float* degrade(Graph& g, const Sample* samples){
+        @autoreleasepool{
+            const size_t batch = g.image.shape[0].unsignedIntegerValue;
+            auto* parameters = static_cast<Degradation*>(g.settings.contents);
+            for(size_t i = 0; i < batch; i++) parameters[i] = samples[i].degradation;
+            auto command = [g.queue commandBuffer];
+            auto encoder = [command computeCommandEncoder];
+            [encoder setComputePipelineState:g.augmentation];
+            [encoder setBuffer:g.frame_buffer offset:0 atIndex:0];
+            [encoder setBuffer:g.settings offset:0 atIndex:1];
+            [encoder setBuffer:g.image_buffer offset:0 atIndex:2];
+            [encoder dispatchThreads:MTLSizeMake(CAMERA::WIDTH, CAMERA::HEIGHT, batch) threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
+            [encoder endEncoding];
+            [command commit];
+            [command waitUntilCompleted];
+            if(command.error) throw std::runtime_error(command.error.localizedDescription.UTF8String);
+            return g.image_data;
+        }
     }
-    void backward(Graph& graph, const float* inputs, const float* output_gradient){
-        execute(graph, inputs, nullptr, output_gradient);
+    void forward(Graph& g, const float* inputs, float* predictions){
+        @autoreleasepool{
+            if(inputs != g.image_data) std::copy_n(inputs, elements(g.image), g.image_data);
+            for(auto& input: g.inputs) input();
+            [g.graph runWithMTLCommandQueue:g.queue feeds:g.feeds targetOperations:nil resultsDictionary:g.predictions];
+            std::copy_n(g.prediction_data, elements(g.prediction), predictions);
+        }
+    }
+    // Backpropagation reuses the inputs and weights of the preceding forward pass.
+    void backward(Graph& g, const float* output_gradient){
+        @autoreleasepool{
+            std::copy_n(output_gradient, elements(g.derivative), g.derivative_data);
+            [g.graph runWithMTLCommandQueue:g.queue feeds:g.backward_feeds targetOperations:nil resultsDictionary:g.gradients];
+            for(size_t i = 0; i < g.outputs.size(); i++) g.outputs[i](g.gradient_data[i]);
+        }
     }
 }
